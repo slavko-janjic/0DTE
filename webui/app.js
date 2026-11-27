@@ -838,6 +838,21 @@
     }).catch(function (error) { fail($('mkt-cards'), error); });
   }
 
+  /* Agent return minus an index's return over the same stretch, in points;
+     hover shows the index's own return. */
+  function vsText(agentPct, indexPct) {
+    if (!A.isNum(agentPct) || !A.isNum(indexPct)) { return null; }
+    var d = agentPct - indexPct;
+    return (d >= 0 ? '+' : A.MINUS) + Math.abs(d).toFixed(1) + ' pts';
+  }
+
+  function vsCell(agentPct, indexPct, name) {
+    var t = vsText(agentPct, indexPct);
+    if (t === null) { return '<td class="num">—</td>'; }
+    return '<td class="num ' + (agentPct - indexPct >= 0 ? 'up' : 'down') + '" title="' + name + ' ' +
+      A.signedPct(indexPct, 1) + ' over the same stretch">' + t + '</td>';
+  }
+
   /* ---- LLM agents ------------------------------------------------------ */
 
   function when(iso) {
@@ -913,6 +928,11 @@
       '<div class="ret ' + (ret > 0 ? 'up' : (ret < 0 ? 'down' : '')) + '">' + A.signedPct(ret, 1) + '</div>' +
       '<div class="sub">' + A.money(s.equity == null ? a.starting_balance : s.equity) +
       (s.today_pct != null ? ' · today ' + A.signedPct(s.today_pct, 1) : '') + '</div>' +
+      '<div class="sub vs">' + ['SPY', 'VWCE'].map(function (n) {
+        var idx = n === 'SPY' ? s.spy_pct : s.vwce_pct, t = vsText(ret, idx);
+        return t === null ? '' : '<span class="' + (ret - idx >= 0 ? 'up' : 'down') + '" title="' + n + ' ' +
+          A.signedPct(idx, 1) + ' since ' + (s.since || '') + '">vs ' + n + ' ' + t + '</span>';
+      }).filter(Boolean).join(' · ') + '</div>' +
       '<div class="mini"><div>Trades<b>' + (s.trades + (s.dry_trades ? '<span style="color:var(--faint)">+' + s.dry_trades + '</span>' : '')) + '</b></div>' +
       '<div>Win rate<b>' + (s.win_rate_pct == null ? '—' : Math.round(s.win_rate_pct) + '%') + '</b></div>' +
       '<div>Open<b>' + s.open_positions + '</b></div></div></div>';
@@ -951,7 +971,9 @@
     var facts = [['Cash', b ? A.money(b.cash) : A.money(a.starting_balance)],
       ['Drawdown', s.drawdown_pct == null ? '—' : A.pct(s.drawdown_pct, 1)],
       ['Closed trades', s.closed], ['Avg win', s.avg_win == null ? '—' : A.signedMoney(s.avg_win)],
-      ['Avg loss', s.avg_loss == null ? '—' : A.signedMoney(s.avg_loss)], ['Last wake-up', when(s.last_wake)]];
+      ['Avg loss', s.avg_loss == null ? '—' : A.signedMoney(s.avg_loss)], ['Last wake-up', when(s.last_wake)],
+      ['SPY since start', s.spy_pct == null ? '—' : A.signedPct(s.spy_pct, 1)],
+      ['VWCE since start', s.vwce_pct == null ? '—' : A.signedPct(s.vwce_pct, 1)]];
     return '<div class="card agent" style="margin-top:16px"><div class="hd"><div><h3>' + A.escapeHtml(a.label) + '</h3>' +
       '<div class="sub">' + A.escapeHtml(a.about || '') + '</div><div class="sub">Wakes ' + a.schedule.join(', ') +
       ' ET · ' + A.escapeHtml(a.model) + '</div></div></div>' +
@@ -1129,17 +1151,20 @@
         '<td class="num">' + agent.trades + '</td>' +
         cell(agent.win_rate_pct, A.pct) +
         cell(agent.avg_pnl, A.signedMoney, true) +
-        cell(agent.today, A.signedMoney, true) + '</tr>';
+        cell(agent.today, A.signedMoney, true) +
+        vsCell(agent.return_pct, agent.spy_pct, 'SPY') + vsCell(agent.return_pct, agent.vwce_pct, 'VWCE') + '</tr>';
     });
     var ap = p.autopilot || {};
     rows.push('<tr class="retired"><td class="tkcell">Autopilot (composite gate)' +
         '<div class="sub">your account · auto trades' + (p.since ? ' since ' + A.escapeHtml(p.since) : '') + '</div></td>' +
       '<td class="num">—</td>' + cell(ap.total_pnl, A.signedMoney, true) + '<td class="num">—</td>' +
       '<td class="num">' + (ap.trades || 0) + '</td>' + cell(ap.win_rate_pct, A.pct) +
-      '<td class="num">—</td><td class="num">—</td></tr>');
+      '<td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>');
     box.innerHTML = '<table><thead><tr><th>Agent</th><th class="num">Balance</th><th class="num">P&amp;L</th>' +
       '<th class="num">Return</th><th class="num">Trades</th><th class="num">Win</th>' +
-      '<th class="num">Avg/trade</th><th class="num">Today</th></tr></thead><tbody>' +
+      '<th class="num">Avg/trade</th><th class="num">Today</th>' +
+      '<th class="num" title="Agent return minus what SPY returned over the same stretch, in percentage points">vs SPY</th>' +
+      '<th class="num" title="Agent return minus VWCE (FTSE All-World, in USD) over the same stretch">vs VWCE</th></tr></thead><tbody>' +
       rows.join('') + '</tbody></table>';
   }
 

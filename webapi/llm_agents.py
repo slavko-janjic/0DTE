@@ -6,9 +6,11 @@ wake-up."""
 from __future__ import annotations
 
 import json
+from datetime import date, datetime
 
 from broker import service
 from storage import agent_journal as journal
+from webapi.benchmarks import benchmarks
 from storage import agent_ledger as ledger
 from agents.runner import agent_mode
 
@@ -63,13 +65,22 @@ def _trades(db_path: str, agent: str) -> list[dict]:
     return out
 
 
+def _start_day(created_at: str) -> date:
+    from zoneinfo import ZoneInfo
+    return datetime.fromisoformat(created_at).astimezone(ZoneInfo("America/New_York")).date()
+
+
 def _stats(db_path: str, agent: str, book: dict | None, trades: list[dict]) -> dict:
     closed = ledger.closed_positions(db_path, agent, limit=1000)
     pnls = [p["realized_pnl"] for p in closed]
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p <= 0]
     runs = journal.recent_runs(db_path, agent, limit=1)
+    acct = ledger.get_account(db_path, agent)
+    since = _start_day(acct["created_at"]) if acct else None
     return {
+        "since": since.isoformat() if since else None,
+        **benchmarks(since),
         "equity": book["equity"] if book else None,
         "return_pct": book["return_pct"] if book else 0.0,
         "today_pct": book["today_pct"] if book else None,
