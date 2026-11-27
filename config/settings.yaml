@@ -784,7 +784,7 @@ llm_agents:
     about: "Same-day QQQ/SPY options around gamma walls and the dealer regime; flat by the close."
     persona: gamma.md
     avatar: { color: "#ef4444", eyes: sharp, accessory: goggles }
-    mode: off
+    mode: "off"
     model: sonnet
     starting_balance: 5000
     at: ["10:05", "11:30", "13:00", "14:30"]
@@ -800,7 +800,7 @@ llm_agents:
     about: "Fades crowded Reddit hype and failing breakouts with long puts; defined risk only."
     persona: contrarian.md
     avatar: { color: "#8b5cf6", eyes: squint, accessory: brow }
-    mode: off
+    mode: "off"
     model: sonnet
     starting_balance: 5000
     at: ["10:15", "13:15", "15:15"]
@@ -816,7 +816,7 @@ llm_agents:
     about: "Quality businesses after pullbacks, from earnings, filings and insider buying; holds weeks to months."
     persona: fundamentals.md
     avatar: { color: "#10b981", eyes: round, accessory: glasses }
-    mode: off
+    mode: "off"
     model: sonnet
     starting_balance: 5000
     at: ["09:55", "15:40"]
@@ -831,7 +831,7 @@ llm_agents:
     about: "Earnings, Fed and macro releases: straddles when the move should beat what options price; out within a session."
     persona: event.md
     avatar: { color: "#3b82f6", eyes: round, accessory: headset }
-    mode: off
+    mode: "off"
     model: sonnet
     starting_balance: 5000
     at: ["09:45", "12:00", "15:30"]

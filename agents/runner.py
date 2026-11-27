@@ -24,6 +24,14 @@ log = logging.getLogger("agents")
 DEFAULT_MODEL = "sonnet"
 DEFAULT_MAX_TURNS = 30
 DEFAULT_TIMEOUT_S = 600
+MODES = ("off", "dry_run", "live")
+
+
+def agent_mode(agent_cfg: dict) -> str:
+    """The agent's mode, failing safe: YAML reads a bare `off` as False, and
+    anything unrecognised counts as off. Only the exact word 'live' fills."""
+    mode = agent_cfg.get("mode", "dry_run")
+    return mode if isinstance(mode, str) and mode in MODES else "off"
 
 
 async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: int, timeout: float):
@@ -76,7 +84,9 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
     """Run one wake-up. mode: 'live' | 'dry_run' (default: the agent's config).
     Never raises; returns the run row's fields."""
     name = agent_cfg["name"]
-    mode = mode or agent_cfg.get("mode", "dry_run")
+    mode = mode or agent_mode(agent_cfg)
+    if mode == "off":
+        mode = "dry_run"           # an explicit --run of an off agent never fills
     model = agent_cfg.get("model", DEFAULT_MODEL)
     run_id = journal.start_run(db_path, name, mode)
     market = market or service.market_state(config)

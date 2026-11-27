@@ -195,3 +195,15 @@ def test_agents_overview_cards_and_trades(tmp_path):
     assert mom["stats"]["trades"] == 2 and mom["stats"]["closed"] == 1
     assert [t["side"] for t in body["trades"]] == ["sell", "buy"]
     assert body["trades"][0]["realized"] == 0.0 and "trend broken" in body["trades"][0]["reason"]
+
+
+def test_mode_fails_safe(tmp_path):
+    from agents.runner import agent_mode
+    assert agent_mode({"mode": False}) == "off"          # YAML's bare off
+    assert agent_mode({"mode": "LIVE"}) == "off"
+    assert agent_mode({}) == "dry_run" and agent_mode({"mode": "live"}) == "live"
+    path = make_db(tmp_path)
+    cfg = {"market_hours": {"timezone": "America/New_York"},
+           "llm_agents": [{"name": "x", "at": ["10:00"], "mode": False}]}
+    now = datetime(2026, 11, 30, 10, 5, tzinfo=ZoneInfo("America/New_York"))
+    assert agent_runner.due_agents(path, cfg, now) == []

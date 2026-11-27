@@ -10,6 +10,7 @@ import json
 from broker import service
 from storage import agent_journal as journal
 from storage import agent_ledger as ledger
+from agents.runner import agent_mode
 
 # A starting look per persona; config `avatar:` overrides any of it.
 DEFAULT_AVATARS = {
@@ -31,7 +32,7 @@ def avatar_for(cfg: dict, index: int) -> dict:
 
 def mood(cfg: dict, book: dict | None) -> str:
     """What the face shows: asleep when paused or off, otherwise today's direction."""
-    if cfg.get("mode") == "off" or (book and book.get("paused")):
+    if agent_mode(cfg) == "off" or (book and book.get("paused")):
         return "asleep"
     today = (book or {}).get("today_pct")
     if today is None or abs(today) < 0.1:
@@ -104,7 +105,7 @@ def agents_payload(db_path: str, config: dict) -> dict:
                     for r in ledger.recent_rejections(db_path, name, limit=8)]
         agents.append({
             "name": name, "label": cfg.get("label", name), "about": cfg.get("about"),
-            "mode": cfg.get("mode", "dry_run"), "model": cfg.get("model", "sonnet"),
+            "mode": agent_mode(cfg), "model": cfg.get("model", "sonnet"),
             "schedule": cfg.get("at") or config.get("llm_schedule", {}).get("default", []),
             "starting_balance": cfg.get("starting_balance", 5000),
             "avatar": avatar_for(cfg, i), "mood": mood(cfg, book),

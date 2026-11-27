@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 import scheduling
 import single_instance
-from agents.runner import run_agent
+from agents.runner import agent_mode, run_agent
 from config import DatabaseNotMigrated, check_database_location, database_path, load_settings
 from feeds import load_secrets
 from storage import agent_journal as journal
@@ -58,7 +58,7 @@ def over_token_cap(db_path: str, config: dict, agent: dict, now: datetime) -> bo
 def due_agents(db_path: str, config: dict, now: datetime) -> list[dict]:
     out = []
     for agent in llm_agents(config):
-        if agent.get("mode", "dry_run") == "off":
+        if agent_mode(agent) == "off":
             continue
         times = agent.get("at") or config.get("llm_schedule", {}).get("default", DEFAULT_TIMES)
         if scheduling.slot_due(times, config, journal.last_run_started(db_path, agent["name"]), now) is None:
@@ -99,7 +99,7 @@ def main() -> None:
         if agent is None:
             print(f"no llm_agents entry named {args.run!r}")
             sys.exit(1)
-        mode = "dry_run" if args.dry_run or agent.get("mode") != "live" else "live"
+        mode = "dry_run" if args.dry_run or agent_mode(agent) != "live" else "live"
         result = run_agent(db_path, config, agent, mode=mode)
         print(result)
         for e in reversed(journal.recent_entries(db_path, agent["name"], limit=10)):
@@ -114,7 +114,7 @@ def main() -> None:
         log.info("another agent runner is already running - exiting (%s)", exc)
         sys.exit(0)
     log.info("agent runner started (pid %d): %s", os.getpid(),
-             ", ".join(f"{a['name']}={a.get('mode', 'dry_run')}" for a in llm_agents(config)) or "no agents")
+             ", ".join(f"{a['name']}={agent_mode(a)}" for a in llm_agents(config)) or "no agents")
     while True:
         try:
             config = load_settings()
