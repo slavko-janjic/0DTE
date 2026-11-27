@@ -55,7 +55,16 @@ def over_token_cap(db_path: str, config: dict, agent: dict, now: datetime) -> bo
     return journal.tokens_today(db_path, agent["name"], start.astimezone(timezone.utc).isoformat()) >= cap
 
 
-def due_agents(db_path: str, config: dict, now: datetime) -> list[dict]:
+def due_agents(db_path: str, config: dict, now: datetime, market_open=None) -> list[dict]:
+    """Agents whose wake-up slot is due. Nobody wakes while the market is
+    closed (e.g. slots after a half day's 13:00 close): a wake-up there can't
+    trade and only spends tokens. `--run` ignores this."""
+    if market_open is None:
+        import worker
+        market_open = worker.is_market_open(config, now.astimezone(ZoneInfo(
+            config.get("market_hours", {}).get("timezone", "America/New_York"))))
+    if not market_open:
+        return []
     out = []
     for agent in llm_agents(config):
         if agent_mode(agent) == "off":

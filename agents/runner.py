@@ -25,6 +25,9 @@ log = logging.getLogger("agents")
 DEFAULT_MODEL = "sonnet"
 DEFAULT_MAX_TURNS = 30
 DEFAULT_TIMEOUT_S = 600
+# Hard stop per wake-up, in the API-price dollars the SDK reports (a lean
+# wake-up is ~$0.05). The daily token cap only stops a run from STARTING.
+DEFAULT_MAX_BUDGET_USD = 0.30
 MODES = ("off", "dry_run", "live")
 
 
@@ -35,7 +38,8 @@ def agent_mode(agent_cfg: dict) -> str:
     return mode if isinstance(mode, str) and mode in MODES else "off"
 
 
-async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: int, timeout: float):
+async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: int, timeout: float,
+                 max_budget_usd: float = DEFAULT_MAX_BUDGET_USD):
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, HookMatcher, ResultMessage,
                                   SystemMessage, TextBlock, ToolUseBlock, UserMessage, query)
     server, tool_names = build_server(desk)
@@ -50,7 +54,7 @@ async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: in
         options = ClaudeAgentOptions(
             model=model, system_prompt=system, tools=["WebSearch"],
             allowed_tools=tool_names + ["WebSearch"], mcp_servers={"desk": server},
-            max_turns=max_turns, cwd=empty, **lean_options(),
+            max_turns=max_turns, max_budget_usd=max_budget_usd, cwd=empty, **lean_options(),
             hooks={"PreToolUse": [HookMatcher(matcher="WebSearch", hooks=[websearch_gate])]})
         texts, result = [], None
 
@@ -105,7 +109,8 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
         prompt = prompts.briefing(db_path, config, agent_cfg, portfolio, market, mode)
         res, texts = asyncio.run(drive(desk, system, prompt, model,
                                        agent_cfg.get("max_turns", DEFAULT_MAX_TURNS),
-                                       agent_cfg.get("timeout_seconds", DEFAULT_TIMEOUT_S)))
+                                       agent_cfg.get("timeout_seconds", DEFAULT_TIMEOUT_S),
+                                       agent_cfg.get("max_budget_usd", DEFAULT_MAX_BUDGET_USD)))
         if res is None:
             status, error = "error", "no result from the model"
         elif res.is_error:

@@ -119,7 +119,7 @@ def test_prompts(tmp_path):
 def test_run_agent_records_run_and_usage(tmp_path, monkeypatch):
     path = make_db(tmp_path)
 
-    async def fake_drive(desk_obj, system, prompt, model, max_turns, timeout):
+    async def fake_drive(desk_obj, system, prompt, model, max_turns, timeout, budget):
         jid = desk_obj.write_journal("no_action", "No setup met the trend rules this morning.")["journal_id"]
         assert jid
         res = SimpleNamespace(is_error=False, result="Stood aside: nothing trending cleanly.",
@@ -147,7 +147,8 @@ def test_due_agents_schedule_mode_and_cap(tmp_path):
         {"name": "b", "at": ["10:00"], "mode": "off"},
         {"name": "c", "at": ["10:00"], "max_tokens_per_day": 100}]}
     now = datetime(2026, 11, 30, 10, 5, tzinfo=ny)
-    assert [a["name"] for a in agent_runner.due_agents(path, cfg, now)] == ["a", "c"]
+    assert [a["name"] for a in agent_runner.due_agents(path, cfg, now, market_open=True)] == ["a", "c"]
+    assert agent_runner.due_agents(path, cfg, now, market_open=False) == []
     rid = journal.start_run(path, "c", "dry_run")
     journal.finish_run(path, rid, "ok", tokens_in=150)
     real_now = datetime.now(timezone.utc)
@@ -206,4 +207,4 @@ def test_mode_fails_safe(tmp_path):
     cfg = {"market_hours": {"timezone": "America/New_York"},
            "llm_agents": [{"name": "x", "at": ["10:00"], "mode": False}]}
     now = datetime(2026, 11, 30, 10, 5, tzinfo=ZoneInfo("America/New_York"))
-    assert agent_runner.due_agents(path, cfg, now) == []
+    assert agent_runner.due_agents(path, cfg, now, market_open=True) == []
