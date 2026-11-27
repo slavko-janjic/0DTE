@@ -28,7 +28,7 @@ DEFAULT_TIMEOUT_S = 600
 
 async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: int, timeout: float):
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, HookMatcher, ResultMessage,
-                                  TextBlock, query)
+                                  TextBlock, ToolUseBlock, UserMessage, query)
     server, tool_names = build_server(desk)
 
     async def websearch_gate(input_data, tool_use_id, context):
@@ -50,6 +50,20 @@ async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: in
             async for msg in query(prompt=prompt, options=options):
                 if isinstance(msg, AssistantMessage):
                     texts.extend(b.text for b in msg.content if isinstance(b, TextBlock))
+                    for b in msg.content:
+                        if isinstance(b, ToolUseBlock):
+                            log.info("  %s tool %s %s", desk.agent, b.name.replace("mcp__desk__", ""),
+                                     str(b.input)[:120])
+                    u = msg.usage or {}
+                    if u:
+                        log.info("  %s turn: in %s, cache read %s, cache write %s, out %s", desk.agent,
+                                 u.get("input_tokens"), u.get("cache_read_input_tokens"),
+                                 u.get("cache_creation_input_tokens"), u.get("output_tokens"))
+                elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
+                    for b in msg.content:
+                        size = len(str(getattr(b, "content", "") or ""))
+                        if size > 4000:
+                            log.info("  %s big tool result: %d chars", desk.agent, size)
                 elif isinstance(msg, ResultMessage):
                     result = msg
 
@@ -96,8 +110,10 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
                        turns=res.num_turns if res is not None else None, tokens_in=tokens_in,
                        tokens_out=usage.get("output_tokens"),
                        cost_usd=res.total_cost_usd if res is not None else None, error=error)
-    log.info("%s (%s): %s, %d order(s), %s tokens in / %s out%s", name, mode, status,
-             desk.orders_placed, tokens_in, usage.get("output_tokens"),
+    log.info("%s (%s): %s, %d order(s), %s turns, tokens in %s (fresh %s, cache read %s, cache write %s) / out %s%s",
+             name, mode, status, desk.orders_placed, res.num_turns if res is not None else None, tokens_in,
+             usage.get("input_tokens"), usage.get("cache_read_input_tokens"),
+             usage.get("cache_creation_input_tokens"), usage.get("output_tokens"),
              f" - {summary}" if summary else (f" - {error}" if error else ""))
     return {"run_id": run_id, "status": status, "summary": summary, "orders": desk.orders_placed,
             "tokens_in": tokens_in, "tokens_out": usage.get("output_tokens"), "error": error}
