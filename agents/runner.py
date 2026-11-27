@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from agents import prompts
 from agents.desk import Desk
 from agents.tools import build_server
+from llm.client import lean_options
 from broker import service
 from storage import agent_journal as journal
 from storage import digests as dstore
@@ -36,7 +37,7 @@ def agent_mode(agent_cfg: dict) -> str:
 
 async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: int, timeout: float):
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, HookMatcher, ResultMessage,
-                                  TextBlock, ToolUseBlock, UserMessage, query)
+                                  SystemMessage, TextBlock, ToolUseBlock, UserMessage, query)
     server, tool_names = build_server(desk)
 
     async def websearch_gate(input_data, tool_use_id, context):
@@ -49,7 +50,7 @@ async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: in
         options = ClaudeAgentOptions(
             model=model, system_prompt=system, tools=["WebSearch"],
             allowed_tools=tool_names + ["WebSearch"], mcp_servers={"desk": server},
-            max_turns=max_turns, setting_sources=[], cwd=empty,
+            max_turns=max_turns, cwd=empty, **lean_options(),
             hooks={"PreToolUse": [HookMatcher(matcher="WebSearch", hooks=[websearch_gate])]})
         texts, result = [], None
 
@@ -67,6 +68,12 @@ async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: in
                         log.info("  %s turn: in %s, cache read %s, cache write %s, out %s", desk.agent,
                                  u.get("input_tokens"), u.get("cache_read_input_tokens"),
                                  u.get("cache_creation_input_tokens"), u.get("output_tokens"))
+                elif isinstance(msg, SystemMessage) and getattr(msg, "subtype", "") == "init":
+                    data = getattr(msg, "data", {}) or {}
+                    servers = [s.get("name") if isinstance(s, dict) else str(s) for s in data.get("mcp_servers", [])]
+                    log.info("  %s session: %d tools %s, mcp servers %s, skills %d", desk.agent,
+                             len(data.get("tools", [])), [t for t in data.get("tools", []) if not str(t).startswith("mcp__desk")],
+                             servers, len(data.get("skills", []) or []))
                 elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
                     for b in msg.content:
                         size = len(str(getattr(b, "content", "") or ""))

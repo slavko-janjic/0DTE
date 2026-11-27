@@ -16,6 +16,27 @@ from dataclasses import dataclass
 from storage import digests as store
 
 
+# Claude Code loads a lot on its own: the claude.ai connectors on the account
+# (Figma, Gmail, ...), bundled and policy skills, memory, CLAUDE.md files and
+# per-turn attachments. In an agent wake-up that came to ~95k tokens re-read on
+# every step (2026-11-27 log). None of it is wanted here, so it is all off.
+LEAN_ENV = {
+    "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+    "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+    "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+    "CLAUDE_CODE_DISABLE_POLICY_SKILLS": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+}
+
+
+def lean_options() -> dict:
+    """ClaudeAgentOptions keyword arguments every call here shares: no user or
+    project settings, only the MCP servers we pass, none of the extras above."""
+    return {"setting_sources": [], "strict_mcp_config": True, "env": dict(LEAN_ENV)}
+
+
 class LlmError(RuntimeError):
     pass
 
@@ -34,7 +55,7 @@ async def _query(prompt: str, system: str, model: str, timeout: float) -> LlmRes
     with tempfile.TemporaryDirectory(prefix="0dte-llm-") as empty:
         options = ClaudeAgentOptions(
             model=model, system_prompt=system, tools=[], allowed_tools=[], max_turns=1,
-            setting_sources=[], cwd=empty,
+            cwd=empty, **lean_options(),
             thinking={"type": "disabled"})    # short cards: thinking only burns output tokens
         parts, result = [], None
         started = time.monotonic()
