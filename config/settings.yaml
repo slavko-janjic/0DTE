@@ -779,3 +779,65 @@ llm_agents:
     digests: [market, calendar, news, crowd, filings]
     risk:
       max_open_positions: 5
+  - name: gamma
+    label: 0DTE gamma scalper
+    about: "Same-day QQQ/SPY options around gamma walls and the dealer regime; flat by the close."
+    persona: gamma.md
+    avatar: { color: "#ef4444", eyes: sharp, accessory: goggles }
+    mode: off
+    model: sonnet
+    starting_balance: 5000
+    at: ["10:05", "11:30", "13:00", "14:30"]
+    deep_dives_per_run: 1
+    max_turns: 25
+    max_tokens_per_day: 600000
+    digests: [market, calendar, news]
+    risk:
+      allowed_assets: [option]
+      max_open_positions: 2
+  - name: contrarian
+    label: Contrarian
+    about: "Fades crowded Reddit hype and failing breakouts with long puts; defined risk only."
+    persona: contrarian.md
+    avatar: { color: "#8b5cf6", eyes: squint, accessory: brow }
+    mode: off
+    model: sonnet
+    starting_balance: 5000
+    at: ["10:15", "13:15", "15:15"]
+    deep_dives_per_run: 2
+    max_turns: 30
+    max_tokens_per_day: 600000
+    digests: [crowd, news, market, calendar]
+    risk:
+      allowed_assets: [option]
+      max_open_positions: 4
+  - name: fundamentals
+    label: Fundamentals
+    about: "Quality businesses after pullbacks, from earnings, filings and insider buying; holds weeks to months."
+    persona: fundamentals.md
+    avatar: { color: "#10b981", eyes: round, accessory: glasses }
+    mode: off
+    model: sonnet
+    starting_balance: 5000
+    at: ["09:55", "15:40"]
+    deep_dives_per_run: 3
+    max_turns: 30
+    max_tokens_per_day: 600000
+    digests: [filings, news, calendar, market]
+    risk:
+      max_open_positions: 5
+  - name: event
+    label: Event trader
+    about: "Earnings, Fed and macro releases: straddles when the move should beat what options price; out within a session."
+    persona: event.md
+    avatar: { color: "#3b82f6", eyes: round, accessory: headset }
+    mode: off
+    model: sonnet
+    starting_balance: 5000
+    at: ["09:45", "12:00", "15:30"]
+    deep_dives_per_run: 3
+    max_turns: 30
+    max_tokens_per_day: 600000
+    digests: [calendar, news, market, filings]
+    risk:
+      max_open_positions: 3
