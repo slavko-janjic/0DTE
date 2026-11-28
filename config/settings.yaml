@@ -826,6 +826,26 @@ llm_agents:
     digests: [filings, news, calendar, market]
     risk:
       max_open_positions: 5
+  - name: yolo
+    label: YOLO crash buyer
+    about: "Buys big names that crash on scary but temporary news; shares or 1-3 month calls; few, large bets; sells the bounce."
+    persona: yolo.md
+    avatar: { color: "#ec4899", eyes: round, accessory: shades }
+    mode: dry_run
+    model: sonnet
+    starting_balance: 5000
+    at: ["10:00", "13:30", "15:45"]
+    deep_dives_per_run: 3
+    max_turns: 30
+    max_tokens_per_day: 200000
+    digests: [news, crowd, market, calendar, filings]
+    risk:
+      max_open_positions: 2
+    # Owner's exception (2026-11-28): up to 60% of equity in one position, the
+    # highest the risk gate allows anyone (broker/risk.py EXCEPTION_CEILINGS).
+    # The daily-loss stop and the 30% drawdown pause still apply.
+    risk_exceptions:
+      max_position_pct: 60
   - name: event
     label: Event trader
     about: "Earnings, Fed and macro releases: straddles when the move should beat what options price; out within a session."

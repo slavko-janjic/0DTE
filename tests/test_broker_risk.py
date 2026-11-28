@@ -94,3 +94,12 @@ def test_agent_can_only_tighten():
     assert lim["zero_dte_cutoff_minutes"] == 30     # shorter cutoff is looser: ignored
     assert lim["allowed_assets"] == ["stock"]
     assert rule(opt(exp="2026-12-18"), 2.0, 1, acct(), OPEN, lim) == "asset_not_allowed"
+
+
+def test_owner_exception_loosens_up_to_the_ceiling():
+    lim = effective_limits({}, {"risk_exceptions": {"max_position_pct": 80, "max_drawdown_pct": 90},
+                                "risk": {"max_position_pct": 50}})
+    assert lim["max_position_pct"] == 60        # capped at the ceiling, wins over the tighten-only block
+    assert lim["max_drawdown_pct"] == 30        # not an allowed exception: unchanged
+    assert rule(stock(qty=29), 100.0, 0, acct(), OPEN, lim) is None          # 2900 < 60% of 5000
+    assert rule(stock(qty=31), 100.0, 0, acct(), OPEN, lim) == "max_position_size"

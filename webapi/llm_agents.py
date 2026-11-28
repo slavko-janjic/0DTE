@@ -21,6 +21,7 @@ DEFAULT_AVATARS = {
     "fundamentals": {"color": "#10b981", "eyes": "round", "accessory": "glasses"},
     "event": {"color": "#3b82f6", "eyes": "round", "accessory": "headset"},
     "gamma": {"color": "#ef4444", "eyes": "sharp", "accessory": "goggles"},
+    "yolo": {"color": "#ec4899", "eyes": "round", "accessory": "shades"},
 }
 FALLBACK_COLORS = ["#06b6d4", "#ec4899", "#84cc16", "#f97316", "#6366f1"]
 

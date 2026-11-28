@@ -903,6 +903,11 @@
     } else if (acc === 'headset') {
       p.push('<g fill="none" stroke="' + ink + '" stroke-width="4" stroke-linecap="round"><path d="M14 46 Q14 4 50 4 Q86 4 86 46"/><path d="M86 52 Q86 76 64 80"/></g>');
       p.push('<rect x="6" y="40" width="10" height="16" rx="4" fill="' + ink + '"/><rect x="84" y="40" width="10" height="16" rx="4" fill="' + ink + '"/><circle cx="62" cy="80" r="3.5" fill="' + ink + '"/>');
+    } else if (acc === 'shades') {
+      // sunglasses over the eyes, a glint, and a backwards cap
+      p.push('<path d="M20 22 Q50 0 80 22 Z" fill="#facc15"/><rect x="70" y="15" width="24" height="7" rx="3.5" fill="#eab308"/>');
+      p.push('<g fill="' + ink + '"><path d="M24 43 h26 v6 q-1 9 -13 9 q-12 0 -13 -9z"/><path d="M50 43 h26 v6 q-1 9 -13 9 q-12 0 -13 -9z"/></g>');
+      p.push('<path d="M30 47 l6 -3" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".8"/>');
     } else if (acc === 'goggles') {
       p.push('<path d="M10 48 H90" stroke="' + ink + '" stroke-width="4"/>');
       p.push('<g fill="#fff" fill-opacity=".25" stroke="' + ink + '" stroke-width="3.5"><rect x="' + (L - 12) + '" y="' + (Y - 10) + '" width="24" height="19" rx="8"/><rect x="' + (R - 12) + '" y="' + (Y - 10) + '" width="24" height="19" rx="8"/></g>');

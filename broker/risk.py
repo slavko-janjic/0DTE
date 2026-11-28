@@ -9,6 +9,10 @@ Limits come from config `risk` (global). An agent's own `risk` block can only
 TIGHTEN them: for every numeric limit the smaller value wins, and its allowed
 assets are intersected with the global list.
 
+The one way to LOOSEN a limit is an explicit `risk_exceptions` block in the
+agent's config, written by the owner: only the keys in EXCEPTION_CEILINGS,
+and never past those ceilings. Nothing an agent does at run time can set it.
+
 Closing (sell) is always allowed while the market is open, whatever the loss
 limits say - reducing risk should never be blocked.
 """
@@ -29,6 +33,8 @@ DEFAULT_LIMITS = {
 }
 NUMERIC = ("max_position_pct", "max_0dte_premium_pct", "max_daily_loss_pct",
            "max_drawdown_pct", "max_open_positions", "zero_dte_cutoff_minutes")
+# Owner-set per-agent loosening (config `risk_exceptions`), capped here.
+EXCEPTION_CEILINGS = {"max_position_pct": 60.0}
 # for these a LARGER agent value is the tighter one
 LARGER_IS_TIGHTER = {"zero_dte_cutoff_minutes"}
 
@@ -64,6 +70,9 @@ def effective_limits(config: dict, agent_cfg: dict | None = None) -> dict:
         if key in own and own[key] is not None:
             pick = max if key in LARGER_IS_TIGHTER else min
             limits[key] = pick(limits[key], own[key])
+    for key, value in ((agent_cfg or {}).get("risk_exceptions") or {}).items():
+        if key in EXCEPTION_CEILINGS and value is not None:
+            limits[key] = min(float(value), EXCEPTION_CEILINGS[key])
     if own.get("allowed_assets"):
         limits["allowed_assets"] = [a for a in limits["allowed_assets"] if a in own["allowed_assets"]]
     return limits
