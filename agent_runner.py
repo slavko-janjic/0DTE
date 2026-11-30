@@ -47,12 +47,19 @@ def find_agent(config: dict, name: str) -> dict | None:
 
 
 def over_token_cap(db_path: str, config: dict, agent: dict, now: datetime) -> bool:
+    """True when today's tokens plus one more typical wake-up (this agent's
+    recent average) would pass its daily cap - so a run that would overshoot
+    is skipped, not only one that starts already over."""
     cap = agent.get("max_tokens_per_day")
     if not cap:
         return False
     tz = ZoneInfo(config.get("market_hours", {}).get("timezone", "America/New_York"))
     start = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
-    return journal.tokens_today(db_path, agent["name"], start.astimezone(timezone.utc).isoformat()) >= cap
+    used = journal.tokens_today(db_path, agent["name"], start.astimezone(timezone.utc).isoformat())
+    recent = [(r["tokens_in"] or 0) + (r["tokens_out"] or 0)
+              for r in journal.recent_runs(db_path, agent["name"], limit=6) if r["tokens_in"]]
+    typical = sum(recent) / len(recent) if recent else 0
+    return used + typical > cap
 
 
 def due_agents(db_path: str, config: dict, now: datetime, market_open=None) -> list[dict]:

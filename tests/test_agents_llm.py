@@ -208,3 +208,19 @@ def test_mode_fails_safe(tmp_path):
            "llm_agents": [{"name": "x", "at": ["10:00"], "mode": False}]}
     now = datetime(2026, 11, 30, 10, 5, tzinfo=ZoneInfo("America/New_York"))
     assert agent_runner.due_agents(path, cfg, now, market_open=True) == []
+
+
+def test_summary_line_skips_sources():
+    from agents.runner import summary_line
+    text = "Stood aside: M straddle too pricey.\n\nSources:\n- [Kiplinger](https://x)\n- [MarketBeat](https://y)"
+    assert summary_line(text) == "Stood aside: M straddle too pricey."
+    assert summary_line("**Summary:** ok") == "Summary: ok" and summary_line("") is None
+
+
+def test_token_cap_counts_the_next_run(tmp_path):
+    path = make_db(tmp_path)
+    agent = {"name": "c", "max_tokens_per_day": 200000}
+    for t in (90000, 90000):
+        rid = journal.start_run(path, "c", "dry_run")
+        journal.finish_run(path, rid, "ok", tokens_in=t)
+    assert agent_runner.over_token_cap(path, {}, agent, datetime.now(timezone.utc))   # 180k + ~90k > 200k

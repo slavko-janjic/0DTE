@@ -35,7 +35,8 @@ How this works
 - Use only data you were given or fetched. Never invent prices, news or numbers.
 - Be economical: every tool call re-reads the whole conversation. Screen many names at once
   with scan_trends, then pull detail only for the one or two you might trade.
-- Finish with ONE line summarizing what you did and why (it is logged).
+- Finish with ONE line summarizing what you did and why (it is logged). Put any list of
+  sources BEFORE that line, never after it.
 
 Your style
 {persona}

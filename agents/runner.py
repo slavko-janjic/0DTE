@@ -31,6 +31,18 @@ DEFAULT_MAX_BUDGET_USD = 0.30
 MODES = ("off", "dry_run", "live")
 
 
+def summary_line(text: str | None) -> str | None:
+    """The agent's closing summary: the last line that isn't a source link
+    (after a web search the model ends with a Sources list)."""
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    for line in reversed(lines):
+        bare = line.lstrip("-* ").lower()
+        if bare.startswith("[") or bare.startswith("sources") or bare.startswith("http"):
+            continue
+        return line.replace("**", "")[:500]
+    return lines[-1].replace("**", "")[:500] if lines else None
+
+
 def agent_mode(agent_cfg: dict) -> str:
     """The agent's mode, failing safe: YAML reads a bare `off` as False, and
     anything unrecognised counts as off. Only the exact word 'live' fills."""
@@ -116,7 +128,7 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
         elif res.is_error:
             status, error = "error", str(res.result or res.subtype)[:500]
         final = (res.result if res is not None and res.result else (texts[-1] if texts else "")) or ""
-        summary = final.strip().splitlines()[-1].replace("**", "")[:500] if final.strip() else None
+        summary = summary_line(final)
     except asyncio.TimeoutError:
         status, error = "timeout", "wake-up ran past its time limit"
     except Exception as exc:  # noqa: BLE001
