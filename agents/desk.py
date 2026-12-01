@@ -42,6 +42,7 @@ class Desk:
         self.run_id, self.mode = run_id, mode
         self.md, self.venue, self.market = market_data, venue, market
         self.orders_placed = 0
+        self.lookups = 0
         self.deep_dives_left = int(agent_cfg.get("deep_dives_per_run", 3))
 
     # --- reading ----------------------------------------------------------

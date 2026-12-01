@@ -22,7 +22,7 @@ Passing a gate only allows the owner to say yes.
 
 ## Gate 1: practice to paper
 
-Practice week: 2026-11-30 to 2026-12-04. It checks that an agent works, not
+Practice week: 2026-12-02 to 2026-12-08 (restarted, see the log). It checks that an agent works, not
 whether it makes money: with no fills there is no track record, the book stays
 empty, and exits are never exercised. Each agent needs:
 
@@ -34,7 +34,7 @@ empty, and exits are never exercised. Each agent needs:
 4. Its daily token cap held.
 
 An agent that places no order can still pass on 1 and 4. All agents that pass
-start **on the same day**, earliest Monday 2026-12-07, and not before the
+start **on the same day**, earliest Wednesday 2026-12-09, and not before the
 "Build first" list below is done. An agent that fails gets a fix and a fresh
 five-day practice week.
 
@@ -65,13 +65,13 @@ holding this agent better than holding the index.
 
 ## Reviews
 
-Counted from the first paper day. With a start on 2026-12-07:
+Counted from the first paper day. With a start on 2026-12-09:
 
 | Review | Date | May decide |
 |---|---|---|
-| Health | 4 weeks: 2027-01-04 | Bugs, missed wake-ups, rule breaks, costs. Retire only for those. **No verdict on profit** |
-| First verdict | 3 months: 2027-03-08 | Candidate, or carry on, or retire |
-| Final verdict | 6 months: 2027-06-07 | Confirmed, or retire |
+| Health | 4 weeks: 2027-01-06 | Bugs, missed wake-ups, rule breaks, costs. Retire only for those. **No verdict on profit** |
+| First verdict | 3 months: 2027-03-10 | Candidate, or carry on, or retire |
+| Final verdict | 6 months: 2027-06-09 | Confirmed, or retire |
 
 Looking at the dashboard in between is fine. Acting on it is not.
 
@@ -174,3 +174,17 @@ Found while writing this, by reading the code:
 - 2026-12-01, found while testing: candidate condition 3 (without the best
   cluster) is implied by t >= 2.0 and never decides anything by itself. Left as
   approved.
+- 2026-12-01: bug fix #49. The token cap's estimate of the next wake-up was a mean,
+  so one outlier locked fundamentals out at zero tokens used. Now the median, and
+  the day's first wake-up is never refused on it.
+- 2026-12-01: reasoning effort set to `xhigh` for all six, before any paper fill.
+  It had been left to the service's default, which stopped thinking that evening:
+  the day's last four wake-ups looked nothing up, with the same code, settings and
+  model id. Stored wake-ups replayed at `high` and `xhigh` looked things up again;
+  `xhigh` came closest to the earlier depth (one replay per agent, after hours).
+  Each run now records its effort, thinking tokens and lookups, and the Gate 1
+  report names wake-ups that looked nothing up. That is a note, not a fifth
+  condition. Effort counts as a model setting under Freeze.
+- 2026-12-01: the practice week starts over for all six, 2026-12-02 to 2026-12-08
+  (owner's decision). The agents of 11-30 and 12-01 ran on the old setting, so
+  their two days count for nothing, passes and failures alike.

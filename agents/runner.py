@@ -23,12 +23,18 @@ from storage import digests as dstore
 
 log = logging.getLogger("agents")
 DEFAULT_MODEL = "sonnet"
+# Always asked for, never left to the service's default: on 2026-12-01 the
+# default stopped thinking between two wake-ups, with the same model id, and the
+# agents journaled from the briefing without looking anything up.
+DEFAULT_EFFORT = "xhigh"
 DEFAULT_MAX_TURNS = 30
 DEFAULT_TIMEOUT_S = 600
 # Hard stop per wake-up, in the API-price dollars the SDK reports (a lean
 # wake-up is ~$0.05). The daily token cap only stops a run from STARTING.
 DEFAULT_MAX_BUDGET_USD = 0.30
 MODES = ("off", "dry_run", "live")
+# Calls that fetch nothing new: they write, or repeat what the briefing already says.
+NOT_LOOKUPS = ("write_journal", "place_order", "get_portfolio", "get_digest")
 
 
 def summary_line(text: str | None) -> str | None:
@@ -51,7 +57,7 @@ def agent_mode(agent_cfg: dict) -> str:
 
 
 async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: int, timeout: float,
-                 max_budget_usd: float = DEFAULT_MAX_BUDGET_USD):
+                 max_budget_usd: float = DEFAULT_MAX_BUDGET_USD, effort: str = DEFAULT_EFFORT):
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, HookMatcher, ResultMessage,
                                   SystemMessage, TextBlock, ToolUseBlock, UserMessage, query)
     server, tool_names = build_server(desk)
@@ -64,7 +70,7 @@ async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: in
 
     with tempfile.TemporaryDirectory(prefix="0dte-agent-") as empty:
         options = ClaudeAgentOptions(
-            model=model, system_prompt=system, tools=["WebSearch"],
+            model=model, effort=effort, system_prompt=system, tools=["WebSearch"],
             allowed_tools=tool_names + ["WebSearch"], mcp_servers={"desk": server},
             max_turns=max_turns, max_budget_usd=max_budget_usd, cwd=empty, **lean_options(),
             hooks={"PreToolUse": [HookMatcher(matcher="WebSearch", hooks=[websearch_gate])]})
@@ -77,8 +83,9 @@ async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: in
                     texts.extend(b.text for b in msg.content if isinstance(b, TextBlock))
                     for b in msg.content:
                         if isinstance(b, ToolUseBlock):
-                            log.info("  %s tool %s %s", desk.agent, b.name.replace("mcp__desk__", ""),
-                                     str(b.input)[:120])
+                            name = b.name.replace("mcp__desk__", "")
+                            desk.lookups += name not in NOT_LOOKUPS
+                            log.info("  %s tool %s %s", desk.agent, name, str(b.input)[:120])
                     u = msg.usage or {}
                     if u:
                         log.info("  %s turn: in %s, cache read %s, cache write %s, out %s", desk.agent,
@@ -111,6 +118,7 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
     if mode == "off":
         mode = "dry_run"           # an explicit --run of an off agent never fills
     model = agent_cfg.get("model", DEFAULT_MODEL)
+    effort = agent_cfg.get("effort", DEFAULT_EFFORT)
     run_id = journal.start_run(db_path, name, mode)
     market = market or service.market_state(config)
     desk = Desk(db_path, config, agent_cfg, run_id, mode, market=market)
@@ -122,7 +130,7 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
         res, texts = asyncio.run(drive(desk, system, prompt, model,
                                        agent_cfg.get("max_turns", DEFAULT_MAX_TURNS),
                                        agent_cfg.get("timeout_seconds", DEFAULT_TIMEOUT_S),
-                                       agent_cfg.get("max_budget_usd", DEFAULT_MAX_BUDGET_USD)))
+                                       agent_cfg.get("max_budget_usd", DEFAULT_MAX_BUDGET_USD), effort))
         if res is None:
             status, error = "error", "no result from the model"
         elif res.is_error:
@@ -136,6 +144,7 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
     usage = dict(res.usage or {}) if res is not None else {}
     tokens_in = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens",
                                                 "cache_creation_input_tokens"))
+    thinking = (usage.get("output_tokens_details") or {}).get("thinking_tokens")
     dstore.log_llm_usage(db_path, f"agent:{name}", model=model, usage=usage,
                          cost_usd=res.total_cost_usd if res is not None else None,
                          duration_ms=res.duration_ms if res is not None else None,
@@ -144,11 +153,13 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
                        turns=res.num_turns if res is not None else None, tokens_in=tokens_in,
                        tokens_out=usage.get("output_tokens"),
                        cost_usd=res.total_cost_usd if res is not None else None, error=error,
-                       model=", ".join(getattr(res, "model_usage", None) or {}) or None)
-    log.info("%s (%s): %s, %d order(s), %s turns, tokens in %s (fresh %s, cache read %s, cache write %s) / out %s%s",
+                       model=", ".join(getattr(res, "model_usage", None) or {}) or None,
+                       effort=effort, thinking_tokens=thinking, lookups=desk.lookups)
+    log.info("%s (%s): %s, %d order(s), %s turns, tokens in %s (fresh %s, cache read %s, cache write %s) / out %s "
+             "(thinking %s), %d lookup(s)%s",
              name, mode, status, desk.orders_placed, res.num_turns if res is not None else None, tokens_in,
              usage.get("input_tokens"), usage.get("cache_read_input_tokens"),
-             usage.get("cache_creation_input_tokens"), usage.get("output_tokens"),
+             usage.get("cache_creation_input_tokens"), usage.get("output_tokens"), thinking, desk.lookups,
              f" - {summary}" if summary else (f" - {error}" if error else ""))
     return {"run_id": run_id, "status": status, "summary": summary, "orders": desk.orders_placed,
             "tokens_in": tokens_in, "tokens_out": usage.get("output_tokens"), "error": error}

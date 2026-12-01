@@ -331,7 +331,8 @@ def gate1(path: str | Path, config: dict, cfg: dict, start: date, end: date) -> 
                                "stop": e["stop"], "target": e["target"], "hold_until": e["hold_until"]})
     return {"agent": cfg["name"], "scheduled": len(slots), "ok": done,
             "wake_ups_pass": bool(slots) and done >= GATE1_OK_SHARE * len(slots),
-            "max_tokens": top, "cap": cap, "tokens_pass": not cap or top <= cap, "orders": orders}
+            "max_tokens": top, "cap": cap, "tokens_pass": not cap or top <= cap, "orders": orders,
+            "blind": [r["started_at"] for r in runs if r["status"] == "ok" and r["lookups"] == 0]}
 
 
 def gate1_report(path: str | Path, config: dict, start: date, end: date) -> str:
@@ -342,6 +343,9 @@ def gate1_report(path: str | Path, config: dict, start: date, end: date) -> str:
                      f"{'PASS' if g['wake_ups_pass'] else 'FAIL'}; tokens, worst day {g['max_tokens']:,}"
                      f" of {g['cap'] or 0:,} {'PASS' if g['tokens_pass'] else 'FAIL'}; "
                      f"{len(g['orders'])} dry order(s) to check by hand")
+        if g["blind"]:
+            at = ", ".join(f"{datetime.fromisoformat(t).astimezone(ET):%Y-%m-%d %H:%M}" for t in g["blind"])
+            lines.append(f"  NOTE: {len(g['blind'])} wake-up(s) looked nothing up: {at}")
         for o in g["orders"]:
             lines += [f"  {o['at'][:16]} {o.get('side')} {o.get('qty')} {o.get('instrument')} at {o.get('price')}, "
                       f"stop {o['stop']}, target {o['target']}, hold until {o['hold_until']}",
