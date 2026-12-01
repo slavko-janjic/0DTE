@@ -16,3 +16,5 @@ feeds.log
 feeds.log.*
 agents.log
 agents.log.*
+# git worktrees (development happens there, not in the live folder)
+.claude/worktrees/
