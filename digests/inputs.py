@@ -145,7 +145,7 @@ def market(db_path: str, config: dict, premarket_ratio=None, now: datetime | Non
 
 
 def calendar(db_path: str, config: dict, earnings_lookup=None,
-             today: date | None = None) -> str:
+             today: date | None = None, big_earnings=None) -> str:
     """Scheduled macro catalysts, market holidays/half days, and watchlist
     earnings in the next CALENDAR_DAYS days."""
     if earnings_lookup is None:
@@ -172,6 +172,21 @@ def calendar(db_path: str, config: dict, earnings_lookup=None,
         when = earnings_lookup(t)
         if when and in_window(when[:10]):
             lines.append(f"{when[:10]} | earnings | {t}")
+    if big_earnings is None:
+        from data.earnings import big_earnings
+    cfg = config.get("digests", {}).get("calendar", {})
+    min_cap = cfg.get("big_earnings_min_cap", 20e9)
+    per_day = cfg.get("big_earnings_per_day", 8)
+    day, seen_days = today, 0
+    while day <= end and seen_days < 5:
+        if day.weekday() < 5 and day.isoformat() not in config.get("market_holidays", []):
+            seen_days += 1
+            for r in big_earnings(day.isoformat(), min_cap)[:per_day]:
+                if r["symbol"] in config.get("feeds", {}).get("watchlist", []):
+                    continue
+                lines.append(f"{day} | earnings ({r['when']}) | {r['symbol']} {r['name']} "
+                             f"(${r['market_cap'] / 1e9:.0f}B, EPS est {r['eps_forecast'] or 'n/a'})")
+        day += timedelta(days=1)
     if not lines:
         return f"No scheduled catalysts, holidays or watchlist earnings between {today} and {end}."
     lines.sort()

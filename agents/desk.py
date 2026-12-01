@@ -156,6 +156,22 @@ class Desk:
                                         for h in hist[-8:]],
                 "news": news, "sec_filings": filings}
 
+    def gamma_state(self) -> list[dict]:
+        """The worker's latest poll per index ticker: dealer-gamma score and
+        regime, spot, signal - minutes old, unlike the morning card."""
+        from storage import db as storage
+        out = []
+        for ticker in self.config.get("tickers", []):
+            row = storage.get_latest_signal(self.db, ticker)
+            if row is None:
+                continue
+            keys = row.keys()
+            out.append({"ticker": ticker, "at": row["timestamp"][:16] + " UTC", "spot": _r(row["spot_price"]),
+                        "gamma_score": _r(row["gamma_score"], 3) if "gamma_score" in keys else None,
+                        "gamma_regime": row["gamma_regime"] if "gamma_regime" in keys else None,
+                        "direction": row["direction"], "confidence_pct": _r(row["confidence"], 0)})
+        return out
+
     # --- deciding ---------------------------------------------------------
 
     def write_journal(self, action: str, thesis: str, ticker: str | None = None,

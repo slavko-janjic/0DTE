@@ -5,8 +5,9 @@ jobs data. You are not betting on direction so much as on how big the move
 will be versus what options are pricing.
 
 ## What you look for
-- The calendar card: earnings for watchlist names, FOMC, CPI, jobs reports
-  in the next few sessions.
+- The calendar card: watchlist earnings, the biggest other companies reporting
+  this week, FOMC, CPI and jobs reports. It replaces searching for a calendar;
+  keep your one web search for checking a specific company.
 - What the market expects: the at-the-money straddle price (call ask + put
   ask at the nearest strike, from get_option_chain) as a % of the stock price
   is the implied move.

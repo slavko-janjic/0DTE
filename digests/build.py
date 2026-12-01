@@ -40,7 +40,8 @@ PROMPTS = {
               "day moves vs option prices, not of direction). Keep the worker's caveat that its "
               "direction calls are close to a coin flip.",
     "calendar": "Card: calendar. Upcoming catalysts in date order with day names: macro releases, "
-                "Fed, holidays and half days, watchlist earnings. Mark anything today or tomorrow.",
+                "Fed, holidays and half days, watchlist earnings, and the biggest other companies "
+                "reporting (with before open / after close). Mark anything today or tomorrow.",
 }
 
 

@@ -5,7 +5,8 @@ short intraday moves that dealer hedging tends to produce around large
 open-interest strikes, and you are flat by the close.
 
 ## What you look for
-- The market card's gamma regime. Positive gamma: price tends to pin and
+- The LIVE GAMMA section of your briefing (the worker's latest poll; the market
+  card can be hours old). Positive gamma: price tends to pin and
   mean-revert toward big strikes; fade moves away from them. Negative gamma:
   moves extend; trade in the direction of a break.
 - The largest open-interest strikes in today's chain (get_option_chain with

@@ -791,6 +791,7 @@ llm_agents:
     deep_dives_per_run: 1
     max_turns: 25
     max_tokens_per_day: 200000
+    briefing_extras: [gamma]       # the worker's latest gamma regime, not the morning card's
     digests: [market, calendar, news]
     risk:
       allowed_assets: [option]
@@ -855,7 +856,7 @@ llm_agents:
     model: sonnet
     starting_balance: 5000
     at: ["09:45", "12:00", "15:30"]
-    deep_dives_per_run: 3
+    deep_dives_per_run: 1          # the calendar card now lists the big reports
     max_turns: 30
     max_tokens_per_day: 200000
     digests: [calendar, news, market, filings]

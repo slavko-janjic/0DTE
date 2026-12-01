@@ -224,3 +224,12 @@ def test_token_cap_counts_the_next_run(tmp_path):
         rid = journal.start_run(path, "c", "dry_run")
         journal.finish_run(path, rid, "ok", tokens_in=t)
     assert agent_runner.over_token_cap(path, {}, agent, datetime.now(timezone.utc))   # 180k + ~90k > 200k
+
+
+def test_gamma_briefing_extra(tmp_path):
+    path = make_db(tmp_path)
+    storage.insert_signal_snapshot(path, "QQQ", "bullish", 60.0, 0.6, "Buy calls", {"t": 0.6}, spot_price=655.1)
+    cfg = {**CONFIG, "tickers": ["QQQ"]}
+    b = prompts.briefing(path, cfg, AGENT | {"briefing_extras": ["gamma"]}, {}, OPEN, "dry_run")
+    assert "LIVE GAMMA" in b and '"spot": 655.1' in b
+    assert "LIVE GAMMA" not in prompts.briefing(path, cfg, AGENT, {}, OPEN, "dry_run")

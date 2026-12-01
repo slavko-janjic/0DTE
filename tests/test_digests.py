@@ -100,15 +100,22 @@ def test_premarket_range_is_not_asked_before_it_can_be_known(tmp_path, monkeypat
 
 
 def test_calendar_input_window_and_earnings():
+    big = lambda day, cap: [{"symbol": "CRM", "name": "Salesforce", "market_cap": 163e9, "when": "after close",
+                             "eps_forecast": "$2.41"}, {"symbol": "TSLA", "name": "Tesla", "market_cap": 1e12,
+                             "when": "x", "eps_forecast": None}] if day == "2026-12-02" else []
     text = inputs.calendar(None, CONFIG, earnings_lookup=lambda t: "2026-11-30" if t == "TSLA" else None,
-                           today=date(2026, 11, 26))
+                           today=date(2026, 11, 26), big_earnings=big)
+    assert "2026-12-02 | earnings (after close) | CRM Salesforce ($163B, EPS est $2.41)" in text
+    assert "TSLA Tesla" not in text            # watchlist names come from the watchlist lookup
     assert "2026-11-27 | half day" in text
     assert "2026-11-30 | earnings | TSLA" in text
     assert "FOMC" not in text            # Dec 9 is outside the 7-day window
     asked = []
-    inputs.calendar(None, CONFIG, earnings_lookup=lambda t: asked.append(t), today=date(2026, 11, 26))
+    inputs.calendar(None, CONFIG, earnings_lookup=lambda t: asked.append(t), today=date(2026, 11, 26),
+                    big_earnings=lambda d, c: [])
     assert asked == ["TSLA"]              # QQQ is an ETF: no earnings lookup
-    empty = inputs.calendar(None, {"feeds": {}}, earnings_lookup=lambda t: None, today=date(2026, 6, 1))
+    empty = inputs.calendar(None, {"feeds": {}}, earnings_lookup=lambda t: None, today=date(2026, 6, 1),
+                            big_earnings=lambda d, c: [])
     assert empty.startswith("No scheduled catalysts")
 
 

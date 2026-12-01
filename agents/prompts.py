@@ -77,6 +77,12 @@ def briefing(db_path: str, config: dict, agent_cfg: dict, portfolio: dict, marke
             f"- {e['at'][:16]} {e['action']} {e['ticker'] or ''}: {e['thesis'][:300]}"
             + (f" [stop {e['stop']}, target {e['target']}, hold until {e['hold_until']}]" if e['stop'] else "")
             for e in entries))
+    if "gamma" in agent_cfg.get("briefing_extras", []):
+        from agents.desk import Desk
+        state = Desk(db_path, config, agent_cfg, None, mode, market_data=object()).gamma_state()
+        if state:
+            parts.append("LIVE GAMMA (the worker's latest poll; fresher than the market card)\n"
+                         + "\n".join(json.dumps(s) for s in state))
     cards = dstore.latest_digests(db_path)
     order = agent_cfg.get("digests", ["market", "calendar", "news", "crowd", "filings"])
     for kind in order:
