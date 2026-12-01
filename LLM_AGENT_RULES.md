@@ -1,0 +1,165 @@
+# How the LLM agents are judged
+
+**Status: in force. Approved by the owner on 2026-12-01**, before any agent had a
+paper fill, so no result could have shaped it. The numbers do not change after
+results are seen; a change starts a new version of this file and a new clock for
+every agent.
+
+Covers the six agents in `llm_agents:` (momentum, gamma, contrarian,
+fundamentals, event, yolo). The rule-based agents and the lab keep their own
+rules.
+
+## The three stages
+
+| Stage | `mode` | Money | Who decides |
+|---|---|---|---|
+| Practice | `dry_run` | none, nothing is filled | - |
+| Paper | `live` | $5,000 of paper money each | the owner |
+| Real money | not built | real | the owner, separately |
+
+`live` in the settings means **paper fills**. No stage change is automatic.
+Passing a gate only allows the owner to say yes.
+
+## Gate 1: practice to paper
+
+Practice week: 2026-11-30 to 2026-12-04. It checks that an agent works, not
+whether it makes money: with no fills there is no track record, the book stays
+empty, and exits are never exercised. Each agent needs:
+
+1. At least 90% of its scheduled wake-ups completed with status `ok`.
+2. Every dry order follows its own persona (instrument, size, expiry, stop).
+3. Every fact a dry order rests on checks out against its source. One invented
+   number that mattered to the decision is a fail. (Open: fundamentals' GOOGL
+   claims, Q3 revenue below consensus and negative free cash flow.)
+4. Its daily token cap held.
+
+An agent that places no order can still pass on 1 and 4. All agents that pass
+start **on the same day**, earliest Monday 2026-12-07, and not before the
+"Build first" list below is done. An agent that fails gets a fix and a fresh
+five-day practice week.
+
+## What is measured
+
+The unit is a **closed trade** (a straddle is one trade). Profit is net of
+spread, fees and slippage, as a percentage of the agent's equity at entry. From
+each trade its own control is subtracted; the difference is the **excess**.
+
+| Agent | Control for each trade | What the excess shows |
+|---|---|---|
+| gamma | The average of the call and the put at the same strike, bought and sold at the same times | Whether it picks the side better than a coin. This is the fair form of `agent_coin`: same cost, same hold, no luck in the flip |
+| momentum, fundamentals, yolo | SPY with the same dollar exposure over the same time | Whether it picks better than the market |
+| contrarian | Short SPY with the same dollar exposure over the same time | Whether the name falls more than the market, after the option's cost |
+| event | Zero | Whether the straddle beats its own price |
+
+For options, dollar exposure is delta x 100 x contracts x share price at entry,
+fixed for the life of the trade. `event` trades with a direction use the SPY
+control.
+
+Trades that overlap are not independent, so they are grouped into **clusters**:
+by entry day for gamma, by entry week for the others. A cluster's excess is the
+sum of its trades' excess. All statistics use clusters.
+
+Whole-account return against SPY and against `agent_coin` (both as %, over the
+same days) is reported next to this. It answers a different question: was
+holding this agent better than holding the index.
+
+## Reviews
+
+Counted from the first paper day. With a start on 2026-12-07:
+
+| Review | Date | May decide |
+|---|---|---|
+| Health | 4 weeks: 2027-01-04 | Bugs, missed wake-ups, rule breaks, costs. Retire only for those. **No verdict on profit** |
+| First verdict | 3 months: 2027-03-08 | Candidate, or carry on, or retire |
+| Final verdict | 6 months: 2027-06-07 | Confirmed, or retire |
+
+Looking at the dashboard in between is fine. Acting on it is not.
+
+**Candidate** (from the first verdict on), all of:
+
+1. At least 20 clusters.
+2. Mean excess above zero with t >= 2.0.
+3. Mean excess still above zero without the best cluster.
+4. Net profit above zero, not only better than the control.
+5. Never past the 30% drawdown limit.
+
+**Confirmed**: a candidate that, at a later review with at least 20 **new**
+clusters, meets all five again on all its clusters, and whose new clusters alone
+have mean excess above zero.
+
+**Retire** (mode `"off"`, book closed, record kept):
+
+- past the 30% drawdown, or
+- at a verdict with at least 20 clusters, mean excess below zero with t <= -2.0, or
+- at the final verdict, not confirmed and with at least 20 clusters.
+
+**Not enough data**: fewer than 20 clusters at the final verdict. The agent may
+run on as an experiment, but nothing is concluded from it and it cannot move to
+real money. This is the likely result for yolo, fundamentals and event, and it
+is not a failure of the agent.
+
+### Why these numbers
+
+Simulated before any fill: six agents with no skill, 20,000 repeats.
+
+| Rule | Chance that at least one unskilled agent passes |
+|---|---|
+| t >= 2.0, one look at 20 clusters | about 16% |
+| t >= 2.0, either of two looks | about 25% |
+| **t >= 2.0 at both looks (this rule)** | **about 5%** |
+
+With the one-sided payoff of bought options the figures are lower (under 1% for
+this rule), so the table is the cautious case. The price is patience. At 40
+clusters, one look at t >= 2.0 catches a strong edge (0.5 standard deviations
+per cluster) 88% of the time, a fair one (0.3) half the time and a small one
+(0.1) 10% of the time, and needing both looks lowers that. Small edges cannot be
+found at this pace.
+
+If more than seven agents or versions have ever run on paper, the bar becomes
+the square root of 2 ln K, with K the number ever started, retired ones included.
+
+## Freeze
+
+Changing an agent's persona, model, tools, wake-up times, briefing or risk
+settings makes a **new version**: new name suffix, clock at zero, and it counts
+towards K. Bug fixes that stop it from working as written, and changes to the
+shared cards, do not, but each is logged below with its date. The model is
+pinned to a full model id, because an alias can change underneath a running
+test.
+
+An agent is never paused, re-funded or restarted because of its results.
+
+## Gate 2: paper to real money
+
+Only a confirmed agent. The owner also needs, from the design spec: journals
+reviewed by the owner, order approval by push, a separate lower `risk.live.yaml`,
+a kill switch, and a live broker. Automatic 60% positions do not carry over:
+`risk_exceptions` are paper only. Nothing here is a recommendation to trade real
+money.
+
+## Build first (before any paper fill)
+
+Found while writing this, by reading the code:
+
+1. **Daily equity at the close.** Nothing records it. `agent_daily` stores the
+   first equity anyone asks for on a date: it has rows for Saturday 2026-11-28
+   and for 2026-12-01 before the open. Returns, drawdown and the daily-loss limit
+   need a fixed point.
+2. **Controls at each fill.** Store delta, the share price, SPY's price and, for
+   gamma, the other side's bid and ask. They cannot be rebuilt later: there is no
+   option history.
+3. **Exits that don't depend on a wake-up.** A stop is required in the journal,
+   but nothing enforces it. It is only looked at when the agent next wakes, 2 to
+   4 times a day. Gamma's last slot is 14:30, so a skipped or failed run leaves a
+   same-day option to expire. Proposal: the runner enforces the journal stop, and
+   closes gamma's positions at 15:30.
+4. **Expired options with no closing price are booked at zero**, so a failed
+   quote becomes a total loss. Wait and retry instead.
+5. **Pin the model** (the settings say `sonnet`).
+6. **The review script**, which computes everything above, tested on made-up
+   trades before real ones exist.
+
+## Log
+
+- 2026-12-01: shared Market card fixes #45 (VIX term class in words) and #46
+  (previous-session readings marked), before any paper fill.
