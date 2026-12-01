@@ -24,6 +24,7 @@ import time
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from statistics import median
 from zoneinfo import ZoneInfo
 
 import scheduling
@@ -55,8 +56,10 @@ def find_agent(config: dict, name: str) -> dict | None:
 
 def over_token_cap(db_path: str, config: dict, agent: dict, now: datetime) -> bool:
     """True when today's tokens plus one more typical wake-up (this agent's
-    recent average) would pass its daily cap - so a run that would overshoot
-    is skipped, not only one that starts already over."""
+    recent median, so one odd run doesn't count for days) would pass its daily
+    cap - so a run that would overshoot is skipped, not only one that starts
+    already over. The day's first wake-up is never refused on the estimate: an
+    agent that can't run can't bring its own estimate down."""
     cap = agent.get("max_tokens_per_day")
     if not cap:
         return False
@@ -65,8 +68,7 @@ def over_token_cap(db_path: str, config: dict, agent: dict, now: datetime) -> bo
     used = journal.tokens_today(db_path, agent["name"], start.astimezone(timezone.utc).isoformat())
     recent = [(r["tokens_in"] or 0) + (r["tokens_out"] or 0)
               for r in journal.recent_runs(db_path, agent["name"], limit=6) if r["tokens_in"]]
-    typical = sum(recent) / len(recent) if recent else 0
-    return used + typical > cap
+    return used > 0 and used + median(recent or [0]) > cap
 
 
 def due_agents(db_path: str, config: dict, now: datetime, market_open=None) -> list[dict]:

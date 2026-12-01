@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -224,6 +225,43 @@ def test_token_cap_counts_the_next_run(tmp_path):
         rid = journal.start_run(path, "c", "dry_run")
         journal.finish_run(path, rid, "ok", tokens_in=t)
     assert agent_runner.over_token_cap(path, {}, agent, datetime.now(timezone.utc))   # 180k + ~90k > 200k
+
+
+def _run_at(path, agent, started_at, tokens):
+    rid = journal.start_run(path, agent, "dry_run")
+    journal.finish_run(path, rid, "ok", tokens_in=tokens)
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE agent_runs SET started_at = ? WHERE id = ?", (started_at, rid))
+    conn.commit()
+    conn.close()
+
+
+CAPPED = {"name": "c", "max_tokens_per_day": 200000}
+CAP_NOW = datetime(2026, 12, 1, 20, 40, tzinfo=timezone.utc)
+
+
+def test_token_cap_never_blocks_the_first_wake_up_of_the_day(tmp_path):
+    # 2026-12-01: a single 663k run made the estimate exceed the cap by itself, so
+    # the agent was refused at zero tokens, and refused runs never moved the estimate
+    path = make_db(tmp_path)
+    _run_at(path, "c", "2026-11-27T17:38:00+00:00", 662822)
+    assert not agent_runner.over_token_cap(path, {}, CAPPED, CAP_NOW)
+
+
+def test_token_cap_estimate_ignores_one_outlier(tmp_path):
+    path = make_db(tmp_path)
+    for at, tokens in (("2026-11-27T17:38:00+00:00", 662822), ("2026-11-30T14:55:00+00:00", 106737),
+                       ("2026-11-30T20:40:00+00:00", 54017), ("2026-12-01T14:55:00+00:00", 60000)):
+        _run_at(path, "c", at, tokens)
+    assert not agent_runner.over_token_cap(path, {}, CAPPED, CAP_NOW)     # 60k + a median of 83k, not a mean of 221k
+
+
+def test_token_cap_still_skips_a_run_that_would_overshoot(tmp_path):
+    path = make_db(tmp_path)
+    for at, tokens in (("2026-11-30T14:55:00+00:00", 106737), ("2026-11-30T20:40:00+00:00", 54017),
+                       ("2026-12-01T14:55:00+00:00", 108428)):
+        _run_at(path, "c", at, tokens)
+    assert agent_runner.over_token_cap(path, {}, CAPPED, CAP_NOW)         # 108k + a median of 107k > 200k
 
 
 def test_gamma_briefing_extra(tmp_path):
