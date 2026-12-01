@@ -1,9 +1,9 @@
 # How the LLM agents are judged
 
-**Status: DRAFT, 2026-12-01. Not in force until the owner approves it.** Written
-before any agent has a paper fill, so no result could have shaped it. Once
-approved, the numbers do not change after results are seen; a change starts a
-new version of this file and a new clock for every agent.
+**Status: in force. Approved by the owner on 2026-12-01**, before any agent had a
+paper fill, so no result could have shaped it. The numbers do not change after
+results are seen; a change starts a new version of this file and a new clock for
+every agent.
 
 Covers the six agents in `llm_agents:` (momentum, gamma, contrarian,
 fundamentals, event, yolo). The rule-based agents and the lab keep their own
