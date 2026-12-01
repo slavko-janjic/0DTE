@@ -109,6 +109,13 @@ def _vix_term(ratio: float | None) -> str:
     return f"term structure FLAT (VIX9D {ratio:+.1%} vs VIX)"
 
 
+def _session_mark(timestamp: str, tz: ZoneInfo, today: str) -> str:
+    """Marks a reading from before today, such as everything the worker has
+    polled when the 08:45 card is built. '' for one from today."""
+    day = datetime.fromisoformat(timestamp).astimezone(tz).date().isoformat()
+    return "" if day == today else f" [PREVIOUS SESSION {day}, not today]"
+
+
 def market(db_path: str, config: dict, premarket_ratio=None, now: datetime | None = None) -> str:
     """The worker's own read of QQQ/SPY: latest composite signal, today's
     pre-market setup and premarket range class, VIX term structure."""
@@ -128,7 +135,8 @@ def market(db_path: str, config: dict, premarket_ratio=None, now: datetime | Non
             extra = ""
             if "gamma_regime" in keys and sig["gamma_regime"]:
                 extra = f", gamma regime {sig['gamma_regime']}"
-            lines.append(f"{ticker} at {sig['timestamp'][:16]} UTC: spot {sig['spot_price']}, "
+            lines.append(f"{ticker} at {sig['timestamp'][:16]} UTC"
+                         f"{_session_mark(sig['timestamp'], tz, today)}: spot {sig['spot_price']}, "
                          f"direction {sig['direction']}, confidence {sig['confidence']:.0f}%, "
                          f"recommendation '{sig['recommendation']}'{extra}; subscores: {sub_txt}")
         setup = storage.get_day_setup(db_path, ticker, today)
@@ -146,7 +154,8 @@ def market(db_path: str, config: dict, premarket_ratio=None, now: datetime | Non
         vix = conn.execute("SELECT * FROM vix_snapshots ORDER BY timestamp DESC LIMIT 1").fetchone()
     if vix:
         lines.append(f"VIX {vix['vix']}, VIX9D {vix['vix9d']}, VVIX {vix['vvix']}, "
-                     f"{_vix_term(vix['term_ratio'])} at {vix['timestamp'][:16]} UTC")
+                     f"{_vix_term(vix['term_ratio'])} at {vix['timestamp'][:16]} UTC"
+                     f"{_session_mark(vix['timestamp'], tz, today)}")
     if not lines:
         return ""
     if ranged:
