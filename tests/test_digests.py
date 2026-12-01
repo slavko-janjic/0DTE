@@ -86,6 +86,34 @@ def test_market_input_reports_the_premarket_range_class(tmp_path):
     assert inputs.market(path, CONFIG, premarket_ratio=lambda t: None) == ""   # unknown: left out
 
 
+def _store_vix(path, ratio, vix=24.71, vix9d=25.24):
+    with storage.connect(path) as conn:
+        conn.execute("INSERT INTO vix_snapshots (timestamp, vix, vix9d, vvix, term_ratio) "
+                     "VALUES ('2026-11-27T17:59:36+00:00', ?, ?, 107.62, ?)", (vix, vix9d, ratio))
+
+
+@pytest.mark.parametrize("ratio, says, never", [
+    (0.0214, "BACKWARDATION = stress", "CONTANGO"),      # the 2026-11-27 card called this contango
+    (-0.05, "CONTANGO = normal", "BACKWARDATION"),
+    (0.0, "FLAT", "BACKWARDATION"),
+])
+def test_market_input_names_the_vix_term_class(tmp_path, ratio, says, never):
+    path = make_db(tmp_path)
+    _store_vix(path, ratio)
+    text = inputs.market(path, CONFIG, premarket_ratio=lambda t: None)
+    assert says in text and never not in text
+    assert f"{ratio:+.1%}" in text
+    assert "negative = contango" not in text             # nothing left to work out from the sign
+
+
+def test_market_input_does_not_guess_a_missing_vix_term_ratio(tmp_path):
+    path = make_db(tmp_path)
+    _store_vix(path, None)
+    text = inputs.market(path, CONFIG, premarket_ratio=lambda t: None)
+    assert "term structure unknown" in text
+    assert "CONTANGO" not in text and "BACKWARDATION" not in text
+
+
 def test_premarket_range_is_not_asked_before_it_can_be_known(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
     from signals import premarket

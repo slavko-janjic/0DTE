@@ -97,6 +97,18 @@ def _premarket_ratio(db_path: str, ticker: str, now: datetime) -> float | None:
     return premarket.range_ratio(ticker, now.date(), Path(db_path).parent)
 
 
+def _vix_term(ratio: float | None) -> str:
+    """The VIX term structure in words. Stated here because the card model
+    misread the ratio's sign once (2026-11-27: backwardation called contango)."""
+    if ratio is None:
+        return "term structure unknown"
+    if ratio > 0:
+        return f"term structure BACKWARDATION = stress (VIX9D {ratio:+.1%} vs VIX)"
+    if ratio < 0:
+        return f"term structure CONTANGO = normal (VIX9D {ratio:+.1%} vs VIX)"
+    return f"term structure FLAT (VIX9D {ratio:+.1%} vs VIX)"
+
+
 def market(db_path: str, config: dict, premarket_ratio=None, now: datetime | None = None) -> str:
     """The worker's own read of QQQ/SPY: latest composite signal, today's
     pre-market setup and premarket range class, VIX term structure."""
@@ -134,7 +146,7 @@ def market(db_path: str, config: dict, premarket_ratio=None, now: datetime | Non
         vix = conn.execute("SELECT * FROM vix_snapshots ORDER BY timestamp DESC LIMIT 1").fetchone()
     if vix:
         lines.append(f"VIX {vix['vix']}, VIX9D {vix['vix9d']}, VVIX {vix['vvix']}, "
-                     f"term ratio {vix['term_ratio']} (negative = contango = normal) at {vix['timestamp'][:16]} UTC")
+                     f"{_vix_term(vix['term_ratio'])} at {vix['timestamp'][:16]} UTC")
     if not lines:
         return ""
     if ranged:
