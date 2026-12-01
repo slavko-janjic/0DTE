@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     tokens_in INTEGER,
     tokens_out INTEGER,
     cost_usd REAL,
-    error TEXT
+    error TEXT,
+    model TEXT                        -- the full id that answered, not the configured alias
 );
 CREATE INDEX IF NOT EXISTS idx_agent_runs ON agent_runs(agent, started_at DESC);
 """
@@ -47,6 +48,8 @@ CREATE INDEX IF NOT EXISTS idx_agent_runs ON agent_runs(agent, started_at DESC);
 
 def create_tables(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    if "model" not in {r[1] for r in conn.execute("PRAGMA table_info(agent_runs)")}:
+        conn.execute("ALTER TABLE agent_runs ADD COLUMN model TEXT")
 
 
 def _connect(path):
@@ -119,12 +122,12 @@ def start_run(path: str | Path, agent: str, mode: str) -> int:
 def finish_run(path: str | Path, run_id: int, status: str, *, summary: str | None = None,
                orders: int = 0, turns: int | None = None, tokens_in: int | None = None,
                tokens_out: int | None = None, cost_usd: float | None = None,
-               error: str | None = None) -> None:
+               error: str | None = None, model: str | None = None) -> None:
     conn = _connect(path)
     try:
         conn.execute("UPDATE agent_runs SET finished_at = ?, status = ?, summary = ?, orders = ?, turns = ?, "
-                     "tokens_in = ?, tokens_out = ?, cost_usd = ?, error = ? WHERE id = ?",
-                     (_now(), status, summary, orders, turns, tokens_in, tokens_out, cost_usd, error, run_id))
+                     "tokens_in = ?, tokens_out = ?, cost_usd = ?, error = ?, model = ? WHERE id = ?",
+                     (_now(), status, summary, orders, turns, tokens_in, tokens_out, cost_usd, error, model, run_id))
         conn.commit()
     finally:
         conn.close()

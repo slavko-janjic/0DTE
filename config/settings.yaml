@@ -760,6 +760,9 @@ risk:
 # with the desk tools and a few web searches, journals every decision, and
 # trades its own book through the risk gate.
 #   mode: off | dry_run (decides, never fills) | live (paper fills)
+#   model: a full model id, never an alias: an alias can change under a running
+#          test (LLM_AGENT_RULES.md, "Freeze")
+#   control: what each trade is judged against - spy | coin | event (same file)
 #   risk: tighten-only overrides of `risk:` above
 llm_schedule:
   default: ["09:45", "11:00", "12:30", "14:00", "15:30"]
@@ -770,7 +773,8 @@ llm_agents:
     persona: momentum.md
     avatar: { color: "#f59e0b", eyes: sharp, accessory: visor }   # the face on the Agents page
     mode: dry_run
-    model: sonnet
+    model: claude-sonnet-5-5
+    control: spy
     starting_balance: 5000
     at: ["09:50", "12:30", "15:20"]
     deep_dives_per_run: 3
@@ -785,7 +789,9 @@ llm_agents:
     persona: gamma.md
     avatar: { color: "#ef4444", eyes: sharp, accessory: goggles }
     mode: dry_run
-    model: sonnet
+    model: claude-sonnet-5-5
+    control: coin
+    flat_by_minutes: 30            # the runner closes everything this long before the bell
     starting_balance: 5000
     at: ["10:05", "11:30", "13:00", "14:30"]
     deep_dives_per_run: 1
@@ -802,7 +808,8 @@ llm_agents:
     persona: contrarian.md
     avatar: { color: "#8b5cf6", eyes: squint, accessory: brow }
     mode: dry_run
-    model: sonnet
+    model: claude-sonnet-5-5
+    control: spy
     starting_balance: 5000
     at: ["10:15", "13:15", "15:15"]
     deep_dives_per_run: 2
@@ -818,7 +825,8 @@ llm_agents:
     persona: fundamentals.md
     avatar: { color: "#10b981", eyes: round, accessory: glasses }
     mode: dry_run
-    model: sonnet
+    model: claude-sonnet-5-5
+    control: spy
     starting_balance: 5000
     at: ["09:55", "15:40"]
     deep_dives_per_run: 3
@@ -833,7 +841,8 @@ llm_agents:
     persona: yolo.md
     avatar: { color: "#ec4899", eyes: round, accessory: shades }
     mode: dry_run
-    model: sonnet
+    model: claude-sonnet-5-5
+    control: spy
     starting_balance: 5000
     at: ["10:00", "13:30", "15:45"]
     deep_dives_per_run: 3
@@ -853,7 +862,8 @@ llm_agents:
     persona: event.md
     avatar: { color: "#3b82f6", eyes: round, accessory: headset }
     mode: dry_run
-    model: sonnet
+    model: claude-sonnet-5-5
+    control: event
     starting_balance: 5000
     at: ["09:45", "12:00", "15:30"]
     deep_dives_per_run: 1          # the calendar card now lists the big reports

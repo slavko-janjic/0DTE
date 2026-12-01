@@ -126,7 +126,7 @@ def test_settle_expired_options_at_intrinsic(tmp_path):
     assert service.settle_expired(path, CONFIG, spot_on=lambda s, d: 605.0,
                                   now=datetime(2026, 11, 30, 15, 0, tzinfo=tz)) == 0
     assert service.settle_expired(path, CONFIG, spot_on=lambda s, d: 605.0,
-                                  now=datetime(2026, 11, 30, 16, 5, tzinfo=tz)) == 1
+                                  now=datetime(2026, 11, 30, 16, 20, tzinfo=tz)) == 1    # 20 min after the bell: final
     closed = ledger.closed_positions(path, "a")[0]
     assert closed["realized_pnl"] == pytest.approx((5.0 - 3.0) * 100 - 1.40)
 

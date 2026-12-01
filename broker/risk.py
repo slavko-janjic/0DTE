@@ -53,6 +53,7 @@ class AccountState:
     start_equity: float              # equity at the start of today's session
     paused: bool = False
     held: dict[str, dict] = field(default_factory=dict)   # instrument -> {qty, price}
+    stale_marks: int = 0             # positions that had no live price just now
 
 
 @dataclass

@@ -143,7 +143,8 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
     journal.finish_run(db_path, run_id, status, summary=summary, orders=desk.orders_placed,
                        turns=res.num_turns if res is not None else None, tokens_in=tokens_in,
                        tokens_out=usage.get("output_tokens"),
-                       cost_usd=res.total_cost_usd if res is not None else None, error=error)
+                       cost_usd=res.total_cost_usd if res is not None else None, error=error,
+                       model=", ".join(getattr(res, "model_usage", None) or {}) or None)
     log.info("%s (%s): %s, %d order(s), %s turns, tokens in %s (fresh %s, cache read %s, cache write %s) / out %s%s",
              name, mode, status, desk.orders_placed, res.num_turns if res is not None else None, tokens_in,
              usage.get("input_tokens"), usage.get("cache_read_input_tokens"),
