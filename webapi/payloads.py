@@ -1027,6 +1027,10 @@ def agents_payload(db_path: str, config: dict) -> dict:
             "since": _iso(datetime.fromisoformat(rows[0]["entry_time"]).astimezone(tz).date())
                      if rows else None,
         })
+    from webapi.benchmarks import benchmarks
+    for agent in agents:
+        start = date.fromisoformat(agent["since"]) if agent.get("since") else None
+        agent.update(benchmarks(start))      # SPY / VWCE (USD) over the agent's own stretch
     since = min(firsts) if firsts else None
     auto = [row["pnl"] or 0.0 for row in storage.get_closed_positions(db_path)
             if row["opened_by"] == "auto" and since is not None
