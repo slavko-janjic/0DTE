@@ -38,7 +38,9 @@ PROMPTS = {
               "VIX level and term structure (use the class exactly as given), and the "
               "premarket range class when given (quiet / normal / wide: a forecast of how much the "
               "day moves vs option prices, not of direction). Keep the worker's caveat that its "
-              "direction calls are close to a coin flip.",
+              "direction calls are close to a coin flip. Readings marked PREVIOUS SESSION are from "
+              "before today's open: say so in the headline, call them the last session's, and never "
+              "compare that spot with today's gap or pre-market levels.",
     "calendar": "Card: calendar. Upcoming catalysts in date order with day names: macro releases, "
                 "Fed, holidays and half days, watchlist earnings, and the biggest other companies "
                 "reporting (with before open / after close). Mark anything today or tomorrow.",

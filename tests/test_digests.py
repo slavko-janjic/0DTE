@@ -114,6 +114,34 @@ def test_market_input_does_not_guess_a_missing_vix_term_ratio(tmp_path):
     assert "CONTANGO" not in text and "BACKWARDATION" not in text
 
 
+def test_market_input_marks_readings_from_an_earlier_session(tmp_path):
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    path = make_db(tmp_path)
+    storage.insert_signal_snapshot(path, "QQQ", "bullish", 60.0, 0.6, "Buy calls",
+                                   {"technicals": 0.6}, spot_price=649.19)
+    with storage.connect(path) as conn:
+        conn.execute("UPDATE signal_snapshots SET timestamp = '2026-11-27T17:59:48+00:00'")
+    _store_vix(path, 0.0214)
+    at = lambda *d: inputs.market(path, CONFIG, premarket_ratio=lambda t: None,      # noqa: E731
+                                  now=datetime(*d, tzinfo=et))
+    monday = at(2026, 11, 30, 8, 45)
+    assert [l.split(" ")[0] for l in monday.splitlines() if "PREVIOUS SESSION 2026-11-27" in l] == ["QQQ", "VIX"]
+    assert "PREVIOUS SESSION" not in at(2026, 11, 27, 13, 30)        # the same session: no mark
+
+
+def test_session_mark_goes_by_the_exchange_date_not_utc():
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    # 00:30 UTC on the 28th is still the evening of the 27th in New York
+    assert inputs._session_mark("2026-11-28T00:30:00+00:00", et, "2026-11-27") == ""
+    assert "2026-11-27" in inputs._session_mark("2026-11-28T00:30:00+00:00", et, "2026-11-28")
+
+
+def test_market_prompt_says_how_to_use_previous_session_readings():
+    assert "PREVIOUS SESSION" in build.PROMPTS["market"]
+
+
 def test_premarket_range_is_not_asked_before_it_can_be_known(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
     from signals import premarket
