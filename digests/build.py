@@ -35,7 +35,7 @@ PROMPTS = {
                "items mean), clusters of insider Form 4 reports by ticker, anything unusual. Note "
                "that a Form 4 alone does not say buy or sell.",
     "market": "Card: market state for QQQ and SPY. Spot, gap and pre-market setup, gamma regime, "
-              "VIX level and term structure (contango normal, backwardation = stress), and the "
+              "VIX level and term structure (use the class exactly as given), and the "
               "premarket range class when given (quiet / normal / wide: a forecast of how much the "
               "day moves vs option prices, not of direction). Keep the worker's caveat that its "
               "direction calls are close to a coin flip.",
