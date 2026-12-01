@@ -201,7 +201,7 @@ class Desk:
                     "detail": "that journal entry says no_action/note; write an open/add/reduce/close entry"}
         order = OrderRequest(agent=self.agent, symbol=symbol, side=side, qty=int(qty), asset=asset,
                              option_type=option_type, strike=strike, expiration=expiration,
-                             limit_price=limit_price, reason=entry["thesis"][:200])
+                             limit_price=limit_price, reason=entry["thesis"][:200], journal_id=entry["id"])
         result = service.submit(self.db, self.config, order, self.cfg, venue=self.venue,
                                 market=self.market, preview=self.mode != "live")
         if self.mode != "live" and result["status"] == "would_fill":

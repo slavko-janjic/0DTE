@@ -163,3 +163,14 @@ Found while writing this, by reading the code:
 
 - 2026-12-01: shared Market card fixes #45 (VIX term class in words) and #46
   (previous-session readings marked), before any paper fill.
+- 2026-12-01: the six "Build first" pieces, before any paper fill. How they read
+  the rules: an option's stop is a share price or a premium, whichever it is
+  nearer to in ratio at entry; a straddle is stopped only on both premiums
+  together; a stop on the wrong side of the entry price is not enforced. A buy
+  whose control data is missing is refused. Options fill, and are marked, only at
+  a real bid or ask, never at the last trade. Delta is read from the quote,
+  because Yahoo's own volatility can be empty. Expiries settle 20 minutes after
+  the close. The model is pinned to claude-sonnet-5-5, what `sonnet` already ran.
+- 2026-12-01, found while testing: candidate condition 3 (without the best
+  cluster) is implied by t >= 2.0 and never decides anything by itself. Left as
+  approved.

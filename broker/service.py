@@ -7,6 +7,8 @@ gate -> fill -> book. Also marks open positions and settles expired options.
 from __future__ import annotations
 
 import logging
+import math
+import threading
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -17,6 +19,13 @@ from storage import agent_ledger as ledger
 
 log = logging.getLogger("broker")
 DEFAULT_STARTING_BALANCE = 5000.0
+SETTLE_AFTER_CLOSE_MINUTES = 20      # the quotes trail by 15 minutes; before this a "close" isn't one
+# What a fill must carry so its control can be built later; config `control`.
+NEEDED_CONTEXT = {"spy": ("spot", "spy", "delta"), "event": ("spot", "spy", "delta"),
+                  "coin": ("spot", "spy", "own_ask", "other_ask")}
+# The agent runner's exit watcher and an agent's own orders share one process:
+# one order at a time, or both could sell the same shares.
+_order_lock = threading.RLock()
 
 
 def _tz(config):
@@ -39,7 +48,7 @@ def account_state(db_path: str, config: dict, agent: str, venue: SimVenue | None
     peak and today's starting equity updated."""
     venue = venue or SimVenue(config)
     acct = ledger.get_account(db_path, agent)
-    held, value = {}, 0.0
+    held, value, stale = {}, 0.0, 0
     for p in ledger.open_positions(db_path, agent):
         price = None
         if remark:
@@ -49,6 +58,8 @@ def account_state(db_path: str, config: dict, agent: str, venue: SimVenue | None
                 log.warning("mark %s failed: %s", p["instrument"], exc)
             if price:
                 ledger.mark(db_path, p["id"], price)
+            else:
+                stale += 1
         price = price or p["current_price"] or p["avg_cost"]
         held[p["instrument"]] = {"qty": p["qty"], "price": price}
         value += price * p["qty"] * p["multiplier"]
@@ -57,7 +68,30 @@ def account_state(db_path: str, config: dict, agent: str, venue: SimVenue | None
     return risk.AccountState(
         equity=equity, cash=acct["cash"], peak_equity=ledger.update_peak(db_path, agent, equity),
         start_equity=ledger.day_start_equity(db_path, agent, today, equity),
-        paused=bool(acct["paused"]), held=held)
+        paused=bool(acct["paused"]), held=held, stale_marks=stale)
+
+
+def snapshot_close(db_path: str, config: dict, agent: str, day: str, spy: float | None, venue=None) -> None:
+    """Record the agent's equity as `day`'s close. Called through the session's
+    last minutes; the last call stands. After the bell option bids vanish."""
+    state = account_state(db_path, config, agent, venue=venue, today=day)
+    ledger.record_close(db_path, agent, day, equity=round(state.equity, 2), cash=round(state.cash, 2),
+                        stale_marks=state.stale_marks, spy=spy)
+
+
+def _fill_context(venue, order: OrderRequest, equity: float) -> dict:
+    try:
+        ctx = dict(venue.context(order) or {}) if hasattr(venue, "context") else {}
+    except Exception as exc:  # noqa: BLE001 - a missing context is judged by the caller
+        log.warning("control data for %s failed: %s", order.instrument, exc)
+        ctx = {}
+    ctx = {k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in ctx.items()}
+    return {**ctx, "equity": round(equity, 2)}
+
+
+def _missing_context(ctx: dict, order: OrderRequest, control: str | None) -> list[str]:
+    return [k for k in NEEDED_CONTEXT.get(control, ())
+            if not ctx.get(k) and not (k == "delta" and order.asset == "stock")]
 
 
 def _reject(db_path, order, rule, detail, record=True):
@@ -68,10 +102,16 @@ def _reject(db_path, order, rule, detail, record=True):
 
 
 def submit(db_path: str, config: dict, order: OrderRequest, agent_cfg: dict | None = None,
-           venue=None, market: risk.MarketState | None = None, preview: bool = False) -> dict:
+           venue=None, market: risk.MarketState | None = None, preview: bool = False,
+           record_rejections: bool = True) -> dict:
     """preview=True runs every check against live quotes but stops before the
     fill: status 'would_fill' or 'rejected', nothing booked or logged."""
-    rec = not preview
+    with _order_lock:
+        return _submit(db_path, config, order, agent_cfg, venue, market, preview, record_rejections)
+
+
+def _submit(db_path, config, order, agent_cfg, venue, market, preview, record_rejections) -> dict:
+    rec = record_rejections and not preview
     problem = validate_shape(order)
     if problem:
         return _reject(db_path, order, "invalid", problem, rec)
@@ -92,20 +132,25 @@ def submit(db_path: str, config: dict, order: OrderRequest, agent_cfg: dict | No
         if rejection.rule == "max_drawdown" and not preview:
             ledger.set_paused(db_path, order.agent, True, rejection.detail)
         return _reject(db_path, order, rejection.rule, rejection.detail, rec)
+    context = _fill_context(venue, order, acct.equity)
+    missing = _missing_context(context, order, (agent_cfg or {}).get("control"))
+    if missing and order.side == "buy":
+        return _reject(db_path, order, "no_control_data",
+                       f"no {', '.join(missing)} for {order.instrument}: the trade could not be judged later", rec)
     if preview:
         return {"status": "would_fill", "instrument": order.instrument, "side": order.side,
                 "qty": order.qty, "price": price, "fees": venue.fees(order)}
     try:
         fill = venue.execute(order, price)
     except VenueError as exc:
-        return _reject(db_path, order, "venue_error", str(exc)[:200])
+        return _reject(db_path, order, "venue_error", str(exc)[:200], rec)
     fees = venue.fees(order, fill.qty)
     booked = ledger.record_fill(
         db_path, agent=order.agent, instrument=order.instrument, asset=order.asset,
         symbol=order.symbol, option_type=order.option_type, strike=order.strike,
         expiration=order.expiration, multiplier=order.multiplier, side=order.side, qty=fill.qty,
         price=fill.price, fees=fees, venue=fill.venue, venue_order_id=fill.venue_order_id,
-        reason=order.reason)
+        reason=order.reason, journal_id=order.journal_id, context=context)
     log.info("filled %s %s %d %s @ %.4f on %s (fees %.2f)", order.agent, order.side, fill.qty,
              order.instrument, fill.price, fill.venue, fees)
     return {"status": "filled", "instrument": order.instrument, "side": order.side, "qty": fill.qty,
@@ -115,26 +160,42 @@ def submit(db_path: str, config: dict, order: OrderRequest, agent_cfg: dict | No
 
 def settle_expired(db_path: str, config: dict, spot_on=None, now: datetime | None = None) -> int:
     """Close options past their expiry at intrinsic value (the final spot).
-    An option expiring today settles once today's session has closed."""
+    An option expiring today settles once today's close is final. Without a
+    closing price it stays open and is tried again: booking zero would turn a
+    failed quote into a total loss."""
     from paper_trading.engine import settlement_price
     if spot_on is None:
         spot_on = _closing_spot
     now = (now or datetime.now(_tz(config))).astimezone(_tz(config))
     today = now.date().isoformat()
-    after_close = now.hour >= 16 or (today in config.get("market_half_days", []) and now.hour >= 13)
+    close_hour = 13 if today in config.get("market_half_days", []) else 16
+    after_close = now >= (now.replace(hour=close_hour, minute=0, second=0, microsecond=0)
+                          + timedelta(minutes=SETTLE_AFTER_CLOSE_MINUTES))
     done = 0
+
+    def price_of(symbol, day):
+        try:
+            return spot_on(symbol, day)
+        except Exception as exc:  # noqa: BLE001 - one bad symbol never blocks the rest
+            log.warning("closing price of %s on %s failed: %s", symbol, day, exc)
+            return None
+
     for p in ledger.open_positions(db_path):
         if p["asset"] != "option" or not p["expiration"]:
             continue
         if p["expiration"] > today or (p["expiration"] == today and not after_close):
             continue
-        spot = spot_on(p["symbol"], p["expiration"])
+        spot = price_of(p["symbol"], p["expiration"])
+        if spot is None:
+            log.warning("%s expired without a closing price yet: waiting", p["instrument"])
+            continue
         value = settlement_price(p["option_type"], p["strike"], spot)
         ledger.record_fill(db_path, agent=p["agent"], instrument=p["instrument"], asset="option",
                            symbol=p["symbol"], option_type=p["option_type"], strike=p["strike"],
                            expiration=p["expiration"], multiplier=p["multiplier"], side="expire",
                            qty=p["qty"], price=value, fees=0.0, venue="expiry",
-                           reason=f"expired; final spot {spot}")
+                           reason=f"expired; final spot {spot}",
+                           context={"spot": spot, "spy": price_of("SPY", p["expiration"])})
         done += 1
     return done
 

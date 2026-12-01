@@ -59,7 +59,9 @@ CREATE TABLE IF NOT EXISTS agent_fills (
     venue TEXT NOT NULL,              -- sim | alpaca | expiry
     venue_order_id TEXT,
     reason TEXT,
-    realized REAL                     -- P&L this fill realized (sells/expiries), net of its fees
+    realized REAL,                    -- P&L this fill realized (sells/expiries), net of its fees
+    journal_id INTEGER,               -- the decision behind it (agent_journal.id)
+    context_json TEXT                 -- control data at the fill (broker/venues.py context), plus equity
 );
 CREATE INDEX IF NOT EXISTS idx_agent_fills ON agent_fills(agent, at);
 
@@ -79,14 +81,26 @@ CREATE TABLE IF NOT EXISTS agent_daily (
     start_equity REAL NOT NULL,       -- base of the daily loss limit
     PRIMARY KEY (agent, date)
 );
+
+CREATE TABLE IF NOT EXISTS agent_close (
+    agent TEXT NOT NULL,
+    date TEXT NOT NULL,               -- exchange-time date
+    at TEXT NOT NULL,
+    equity REAL NOT NULL,             -- marked in the session's last minutes; the last write wins
+    cash REAL NOT NULL,
+    stale_marks INTEGER NOT NULL,     -- positions that had no live price and kept an old one
+    spy REAL,                         -- SPY at the same moment
+    PRIMARY KEY (agent, date)
+);
 """
 
 
 def create_tables(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(agent_fills)")}
-    if "realized" not in cols:          # added after the table first shipped
-        conn.execute("ALTER TABLE agent_fills ADD COLUMN realized REAL")
+    for col, kind in (("realized", "REAL"), ("journal_id", "INTEGER"), ("context_json", "TEXT")):
+        if col not in cols:             # added after the table first shipped
+            conn.execute(f"ALTER TABLE agent_fills ADD COLUMN {col} {kind}")
 
 
 def _connect(path):
@@ -152,8 +166,11 @@ def update_peak(path: str | Path, agent: str, equity: float) -> float:
 
 
 def day_start_equity(path: str | Path, agent: str, day: str, equity_now: float) -> float:
-    """The equity this agent started `day` with; the first call of the day
-    records it."""
+    """The equity this agent started `day` with: its last recorded close, or
+    (before it has one) what the first call of the day sees."""
+    last = last_close_before(path, agent, day)
+    if last is not None:
+        equity_now = last["equity"]
     conn = _connect(path)
     try:
         conn.execute("INSERT OR IGNORE INTO agent_daily (agent, date, start_equity) VALUES (?,?,?)",
@@ -161,6 +178,34 @@ def day_start_equity(path: str | Path, agent: str, day: str, equity_now: float) 
         conn.commit()
         return conn.execute("SELECT start_equity FROM agent_daily WHERE agent = ? AND date = ?",
                             (agent, day)).fetchone()["start_equity"]
+    finally:
+        conn.close()
+
+
+def record_close(path: str | Path, agent: str, day: str, *, equity: float, cash: float,
+                 stale_marks: int, spy: float | None) -> None:
+    conn = _connect(path)
+    try:
+        conn.execute("INSERT OR REPLACE INTO agent_close (agent, date, at, equity, cash, stale_marks, spy) "
+                     "VALUES (?,?,?,?,?,?,?)", (agent, day, _now(), equity, cash, stale_marks, spy))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def last_close_before(path: str | Path, agent: str, day: str) -> sqlite3.Row | None:
+    conn = _connect(path)
+    try:
+        return conn.execute("SELECT * FROM agent_close WHERE agent = ? AND date < ? ORDER BY date DESC LIMIT 1",
+                            (agent, day)).fetchone()
+    finally:
+        conn.close()
+
+
+def closes(path: str | Path, agent: str) -> list[sqlite3.Row]:
+    conn = _connect(path)
+    try:
+        return conn.execute("SELECT * FROM agent_close WHERE agent = ? ORDER BY date", (agent,)).fetchall()
     finally:
         conn.close()
 
@@ -209,7 +254,8 @@ def mark(path: str | Path, position_id: int, price: float) -> None:
 def record_fill(path: str | Path, *, agent: str, instrument: str, asset: str, symbol: str,
                 option_type: str | None, strike: float | None, expiration: str | None,
                 multiplier: int, side: str, qty: int, price: float, fees: float, venue: str,
-                venue_order_id: str | None = None, reason: str | None = None) -> dict:
+                venue_order_id: str | None = None, reason: str | None = None,
+                journal_id: int | None = None, context: dict | None = None) -> dict:
     """Apply one fill to the agent's cash and position, in one transaction.
     'buy' opens or adds (average cost); 'sell'/'expire' reduce and realize P&L.
     Returns {'position_id', 'realized', 'cash'}. The caller (the broker
@@ -253,9 +299,10 @@ def record_fill(path: str | Path, *, agent: str, instrument: str, asset: str, sy
             pid = pos["id"]
         conn.execute("UPDATE agent_accounts SET cash = cash + ? WHERE agent = ?", (cash_delta, agent))
         conn.execute("INSERT INTO agent_fills (agent, position_id, at, side, qty, price, fees, venue, "
-                     "venue_order_id, reason, realized) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                     "venue_order_id, reason, realized, journal_id, context_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                      (agent, pid, now, side, qty, price, fees, venue, venue_order_id, reason,
-                      None if side == "buy" else realized))
+                      None if side == "buy" else realized, journal_id,
+                      json.dumps(context) if context else None))
         cash = conn.execute("SELECT cash FROM agent_accounts WHERE agent = ?", (agent,)).fetchone()["cash"]
         conn.commit()
         return {"position_id": pid, "realized": realized, "cash": cash}
@@ -271,6 +318,16 @@ def fills(path: str | Path, agent: str, limit: int = 100) -> list[sqlite3.Row]:
     try:
         return conn.execute("SELECT * FROM agent_fills WHERE agent = ? ORDER BY id DESC LIMIT ?",
                             (agent, limit)).fetchall()
+    finally:
+        conn.close()
+
+
+def position_fills(path: str | Path, position_id: int) -> list[sqlite3.Row]:
+    """One position's fills, oldest first."""
+    conn = _connect(path)
+    try:
+        return conn.execute("SELECT * FROM agent_fills WHERE position_id = ? ORDER BY id",
+                            (position_id,)).fetchall()
     finally:
         conn.close()
 

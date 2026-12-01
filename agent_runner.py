@@ -9,6 +9,9 @@ Each agent has a `mode`: off (never runs), dry_run (decides and journals;
 orders are checked against live quotes and the risk gate but never filled),
 or live (paper fills). Wake-up times are exchange time on trading days; a
 daily token cap per agent (`max_tokens_per_day`) skips further runs once hit.
+
+A watcher thread runs every minute beside the wake-ups: it enforces the stops
+the agents wrote in their journals and records each book's close.
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ import argparse
 import logging
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -25,14 +29,17 @@ from zoneinfo import ZoneInfo
 import scheduling
 import single_instance
 from agents.runner import agent_mode, run_agent
+from broker import exits, service
 from config import DatabaseNotMigrated, check_database_location, database_path, load_settings
 from feeds import load_secrets
 from storage import agent_journal as journal
+from storage import agent_ledger as ledger
 from storage import db as storage
 
 LOG_PATH = Path(__file__).resolve().parent / "agents.log"
 LOCK_PORT = 47634
 TICK_SECONDS = 60
+CLOSE_WINDOW_MINUTES = 5      # the daily close is marked through the session's last minutes
 DEFAULT_TIMES = ["09:45", "11:00", "12:30", "14:00", "15:30"]
 
 log = logging.getLogger("agents")
@@ -86,6 +93,43 @@ def due_agents(db_path: str, config: dict, now: datetime, market_open=None) -> l
     return out
 
 
+def _spy_price() -> float | None:
+    from data.market_data import get_current_price
+    return get_current_price("SPY")
+
+
+def watch_tick(db_path: str, config: dict, now: datetime, check=exits.check_exits, spy_price=_spy_price) -> None:
+    """One minute of watching: enforce the agents' stops, and near the bell
+    record every book's close."""
+    market = service.market_state(config, now)
+    if not market.open:
+        return
+    agents = llm_agents(config)
+    try:
+        check(db_path, config, agents, market=market)
+    except Exception:  # noqa: BLE001
+        log.exception("exit check failed")
+    if market.minutes_to_close > CLOSE_WINDOW_MINUTES:
+        return
+    spy = spy_price()
+    for agent in agents:
+        try:
+            ledger.ensure_account(db_path, agent["name"], agent.get("starting_balance", 5000))
+            service.snapshot_close(db_path, config, agent["name"], market.today, spy)
+        except Exception:  # noqa: BLE001
+            log.exception("recording %s's close failed", agent["name"])
+
+
+def _watch_forever(db_path: str) -> None:
+    """Runs beside the wake-ups: a wake-up can take ten minutes, a stop can't."""
+    while True:
+        try:
+            watch_tick(db_path, load_settings(), datetime.now(timezone.utc))
+        except Exception:  # noqa: BLE001
+            log.exception("watcher failed")
+        time.sleep(TICK_SECONDS)
+
+
 def _setup_logging(to_file: bool) -> None:
     handlers = [logging.StreamHandler(sys.stdout)]
     if to_file:
@@ -131,6 +175,7 @@ def main() -> None:
         sys.exit(0)
     log.info("agent runner started (pid %d): %s", os.getpid(),
              ", ".join(f"{a['name']}={agent_mode(a)}" for a in llm_agents(config)) or "no agents")
+    threading.Thread(target=_watch_forever, args=(db_path,), daemon=True, name="exit-watcher").start()
     while True:
         try:
             config = load_settings()

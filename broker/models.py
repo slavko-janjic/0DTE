@@ -23,6 +23,7 @@ class OrderRequest:
     expiration: str | None = None     # YYYY-MM-DD
     limit_price: float | None = None  # per share / per option share (premium)
     reason: str | None = None         # the agent's one-line why, for the log
+    journal_id: int | None = None     # the journal entry it was placed under
 
     def __post_init__(self):
         object.__setattr__(self, "symbol", self.symbol.upper().strip())

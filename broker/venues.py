@@ -2,8 +2,9 @@
 
 SimVenue fills both stocks and options against live quotes:
 - options at the ask (buy) / bid (sell) of the real chain, repriced for
-  Yahoo's quote delay exactly like the existing paper engine, plus the
-  commission and exchange fees from config `costs`;
+  Yahoo's quote delay exactly like the existing paper engine (but never at the
+  last trade when there is no quote), plus the commission and exchange fees
+  from config `costs`;
 - stocks at the last price plus `broker.stock_slippage_bps` against the agent.
 
 AlpacaVenue sends stock orders to the Alpaca paper account (keys
@@ -36,6 +37,15 @@ class Fill:
     venue_order_id: str | None = None
 
 
+def _bid_ask(row) -> tuple[float | None, float | None]:
+    """The real bid and ask of a chain row; None where there is no quote. Never
+    the last trade: an agent's fill must be one it could have got."""
+    from data import market_data
+    if row is None:
+        return None, None
+    return market_data._quote(row, "bid"), market_data._quote(row, "ask")
+
+
 class SimVenue:
     name = "sim"
 
@@ -57,7 +67,6 @@ class SimVenue:
     def quote(self, order: OrderRequest) -> float | None:
         """The price this order would fill at right now (per share / per
         option share), or None when there's no usable quote."""
-        from data import market_data
         if order.asset == "stock":
             last = self.stock_price(order.symbol)
             if not last:
@@ -66,19 +75,50 @@ class SimVenue:
         row = self._contract(order.symbol, order.option_type, order.strike, order.expiration)
         if row is None:
             return None
-        price = (market_data.contract_entry_price(row) if order.side == "buy"
-                 else market_data.contract_exit_price(row))
+        price = _bid_ask(row)[1 if order.side == "buy" else 0]
         return round(price, 2) if price else None
 
-    def mark(self, position) -> float | None:
-        """What an open position is worth per unit now: the bid for options,
-        the last price for shares."""
+    def context(self, order: OrderRequest) -> dict:
+        """What the review needs to build this fill's control later
+        (LLM_AGENT_RULES.md): the share price and SPY now, and for an option
+        its delta and both sides of its strike from one chain."""
         from data import market_data
+        out = {"spot": self.stock_price(order.symbol), "spy": self.stock_price("SPY")}
+        if order.asset != "option":
+            return out
+        chain = self.option_chain(order.symbol, order.expiration)
+        if chain is None or chain.expiration != order.expiration:
+            return out
+
+        def side(df):
+            rows = df[(df["strike"] - float(order.strike)).abs() < 1e-6]
+            return None if rows.empty else rows.iloc[0]
+        own, other = (chain.calls, chain.puts) if order.option_type == "call" else (chain.puts, chain.calls)
+        own, other = side(own), side(other)
+        spot, strike = float(chain.spot), float(order.strike)
+        for name, row in (("own", own), ("other", other)):
+            bid, ask = _bid_ask(row)
+            # an offer without a bid is a worthless option; no offer is no quote
+            out[f"{name}_ask"], out[f"{name}_bid"] = ask, (bid or 0.0) if ask else None
+        out["spot"], out["delta"] = spot, None
+        bid, ask = _bid_ask(own)
+        if bid and ask and ask >= bid:
+            # Yahoo's own volatility is junk at times; read it from the quote instead
+            years = market_data._years_to_expiration(order.expiration)
+            iv = market_data.implied_vol((bid + ask) / 2, spot, strike, years, order.option_type)
+            greeks = market_data.black_scholes_greeks(spot, strike, iv, years, order.option_type) if iv else None
+            out["delta"] = float(greeks[0]) if greeks else None
+        return out
+
+    def mark(self, position) -> float | None:
+        """What an open position is worth per unit now: the bid for options
+        (None without one: the last trade may be hours old), the last price for
+        shares."""
         if position["asset"] == "stock":
             return self.stock_price(position["symbol"])
         row = self._contract(position["symbol"], position["option_type"], position["strike"],
                              position["expiration"])
-        return market_data.contract_exit_price(row) if row is not None else None
+        return _bid_ask(row)[0]
 
     def fees(self, order: OrderRequest, qty: int | None = None) -> float:
         if order.asset != "option":
@@ -113,6 +153,9 @@ class AlpacaVenue:
 
     def mark(self, position):
         return self.sim.mark(position)
+
+    def context(self, order):
+        return self.sim.context(order)
 
     def fees(self, order, qty=None):
         return 0.0           # Alpaca charges no commission on stocks
