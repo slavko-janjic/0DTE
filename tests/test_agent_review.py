@@ -367,6 +367,20 @@ def test_gate1_checks_the_daily_token_cap(path):
     assert g["max_tokens"] == 120 and not g["tokens_pass"] and g["wake_ups_pass"]
 
 
+def test_gate1_flags_wake_ups_that_looked_nothing_up(path):
+    for iso, status, lookups in (("2026-12-07T14:50:30+00:00", "ok", 0), ("2026-12-07T20:20:30+00:00", "ok", 3),
+                                 ("2026-12-08T14:50:30+00:00", "error", 0), ("2026-12-08T20:20:30+00:00", "ok", None)):
+        rid = run_at(path, iso, status=status)
+        with storage.connect(path) as conn:
+            conn.execute("UPDATE agent_runs SET lookups = ? WHERE id = ?", (lookups, rid))
+    g = gate(path, date(2026, 12, 7), date(2026, 12, 8))
+    assert g["blind"] == ["2026-12-07T14:50:30+00:00"]     # failed runs and runs from before the count don't qualify
+    text = review.gate1_report(path, GATE_CONFIG, date(2026, 12, 7), date(2026, 12, 8))
+    assert "1 wake-up(s) looked nothing up: 2026-12-07 09:50" in text
+    clean = review.gate1_report(path, GATE_CONFIG, date(2026, 12, 9), date(2026, 12, 9))
+    assert "looked nothing up" not in clean
+
+
 def test_gate1_lists_dry_orders_for_the_hand_check(path):
     rid = run_at(path, "2026-12-07T14:50:30+00:00")
     jid = journal.add_entry(path, "momentum", rid, "open", "A thesis.", ticker="TSLA", evidence="A source.", stop=95)

@@ -120,7 +120,7 @@ def test_prompts(tmp_path):
 def test_run_agent_records_run_and_usage(tmp_path, monkeypatch):
     path = make_db(tmp_path)
 
-    async def fake_drive(desk_obj, system, prompt, model, max_turns, timeout, budget):
+    async def fake_drive(desk_obj, *a):
         jid = desk_obj.write_journal("no_action", "No setup met the trend rules this morning.")["journal_id"]
         assert jid
         res = SimpleNamespace(is_error=False, result="Stood aside: nothing trending cleanly.",
@@ -138,6 +138,70 @@ def test_run_agent_records_run_and_usage(tmp_path, monkeypatch):
     async def broken(*a):
         raise RuntimeError("cli missing")
     assert run_agent(path, CONFIG, AGENT, mode="dry_run", market=OPEN, drive=broken)["status"] == "error"
+
+
+def _fake_sdk(monkeypatch, blocks, seen):
+    import claude_agent_sdk as sdk
+
+    async def query(prompt, options):
+        seen.append(options)
+        yield sdk.AssistantMessage(content=[sdk.ToolUseBlock(id=str(i), name=n, input={})
+                                            for i, n in enumerate(blocks)], model="claude-sonnet-5-5")
+        yield sdk.ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=2,
+                                session_id="s", result="Stood aside.", total_cost_usd=0.01,
+                                usage={"input_tokens": 10, "output_tokens": 20,
+                                       "output_tokens_details": {"thinking_tokens": 7}})
+    monkeypatch.setattr(sdk, "query", query)
+    monkeypatch.setattr("agents.desk.Desk.portfolio", lambda self, remark=True: {"cash": 5000})
+
+
+def test_a_wake_up_asks_for_its_effort_and_records_thinking_and_lookups(tmp_path, monkeypatch):
+    path, seen = make_db(tmp_path), []
+    _fake_sdk(monkeypatch, ["mcp__desk__get_quote", "WebSearch", "mcp__desk__write_journal"], seen)
+    run_agent(path, CONFIG, AGENT | {"effort": "high"}, mode="dry_run", market=OPEN)
+    run = journal.recent_runs(path, "momentum")[0]
+    assert seen[0].effort == "high"
+    assert (run["status"], run["effort"], run["lookups"], run["thinking_tokens"]) == ("ok", "high", 2, 7)
+
+
+def test_reading_back_the_briefing_is_not_a_lookup(tmp_path, monkeypatch):
+    path, seen = make_db(tmp_path), []
+    _fake_sdk(monkeypatch, ["mcp__desk__get_portfolio", "mcp__desk__get_digest", "mcp__desk__write_journal",
+                            "mcp__desk__place_order"], seen)
+    run_agent(path, CONFIG, AGENT, mode="dry_run", market=OPEN)
+    assert journal.recent_runs(path, "momentum")[0]["lookups"] == 0
+
+
+def test_effort_is_never_left_to_the_service_default(tmp_path, monkeypatch):
+    # 2026-12-01: the default stopped thinking at all between two wake-ups
+    path, seen = make_db(tmp_path), []
+    _fake_sdk(monkeypatch, [], seen)
+    run_agent(path, CONFIG, AGENT, mode="dry_run", market=OPEN)
+    assert seen[0].effort == "xhigh"
+    from config import load_settings
+    assert {a["effort"] for a in load_settings()["llm_agents"]} == {"xhigh"}
+
+
+def test_a_run_that_failed_before_the_model_answered_has_no_lookup_count(tmp_path, monkeypatch):
+    path = make_db(tmp_path)
+
+    async def broken(*a):
+        raise RuntimeError("cli missing")
+    monkeypatch.setattr("agents.desk.Desk.portfolio", lambda self, remark=True: {"cash": 5000})
+    run_agent(path, CONFIG, AGENT, mode="dry_run", market=OPEN, drive=broken)
+    run = journal.recent_runs(path, "momentum")[0]
+    assert run["status"] == "error" and run["thinking_tokens"] is None
+
+
+def test_run_columns_are_added_to_an_older_database(tmp_path):
+    conn = sqlite3.connect(tmp_path / "old.db")
+    conn.execute("CREATE TABLE agent_runs (id INTEGER PRIMARY KEY, agent TEXT NOT NULL, started_at TEXT NOT NULL, "
+                 "finished_at TEXT, mode TEXT NOT NULL, status TEXT NOT NULL, model TEXT)")
+    for _ in range(2):
+        journal.create_tables(conn)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(agent_runs)")}
+    conn.close()
+    assert {"model", "effort", "lookups", "thinking_tokens"} <= cols
 
 
 def test_due_agents_schedule_mode_and_cap(tmp_path):

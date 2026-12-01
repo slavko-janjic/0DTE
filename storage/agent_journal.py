@@ -40,7 +40,10 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     tokens_out INTEGER,
     cost_usd REAL,
     error TEXT,
-    model TEXT                        -- the full id that answered, not the configured alias
+    model TEXT,                       -- the full id that answered, not the configured alias
+    effort TEXT,                      -- the reasoning effort asked for
+    thinking_tokens INTEGER,          -- part of tokens_out
+    lookups INTEGER                   -- calls that fetched something the briefing didn't have
 );
 CREATE INDEX IF NOT EXISTS idx_agent_runs ON agent_runs(agent, started_at DESC);
 """
@@ -48,8 +51,10 @@ CREATE INDEX IF NOT EXISTS idx_agent_runs ON agent_runs(agent, started_at DESC);
 
 def create_tables(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
-    if "model" not in {r[1] for r in conn.execute("PRAGMA table_info(agent_runs)")}:
-        conn.execute("ALTER TABLE agent_runs ADD COLUMN model TEXT")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(agent_runs)")}
+    for column, kind in (("model", "TEXT"), ("effort", "TEXT"), ("thinking_tokens", "INTEGER"), ("lookups", "INTEGER")):
+        if column not in have:
+            conn.execute(f"ALTER TABLE agent_runs ADD COLUMN {column} {kind}")
 
 
 def _connect(path):
@@ -122,12 +127,15 @@ def start_run(path: str | Path, agent: str, mode: str) -> int:
 def finish_run(path: str | Path, run_id: int, status: str, *, summary: str | None = None,
                orders: int = 0, turns: int | None = None, tokens_in: int | None = None,
                tokens_out: int | None = None, cost_usd: float | None = None,
-               error: str | None = None, model: str | None = None) -> None:
+               error: str | None = None, model: str | None = None, effort: str | None = None,
+               thinking_tokens: int | None = None, lookups: int | None = None) -> None:
     conn = _connect(path)
     try:
         conn.execute("UPDATE agent_runs SET finished_at = ?, status = ?, summary = ?, orders = ?, turns = ?, "
-                     "tokens_in = ?, tokens_out = ?, cost_usd = ?, error = ?, model = ? WHERE id = ?",
-                     (_now(), status, summary, orders, turns, tokens_in, tokens_out, cost_usd, error, model, run_id))
+                     "tokens_in = ?, tokens_out = ?, cost_usd = ?, error = ?, model = ?, effort = ?, "
+                     "thinking_tokens = ?, lookups = ? WHERE id = ?",
+                     (_now(), status, summary, orders, turns, tokens_in, tokens_out, cost_usd, error, model, effort,
+                      thinking_tokens, lookups, run_id))
         conn.commit()
     finally:
         conn.close()

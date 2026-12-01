@@ -2,7 +2,7 @@
 
     python agent_review.py                             # what the rules say today
     python agent_review.py --as-of 2027-03-08
-    python agent_review.py --gate1 2026-11-30 2026-12-04   # the practice week
+    python agent_review.py --gate1 2026-12-02 2026-12-08   # the practice week
 """
 from __future__ import annotations
 
