@@ -13,6 +13,11 @@ same 0DTE contract:
 * fills - closed `shadow_positions`: the stored entry/exit prices against the
   real price in the same minutes, and the trade's return against the real
   return over the same minutes.
+* held quotes - the opt-in log of every HELD shadow contract
+  (`held_quote_snapshots`, settings.yaml log_held_quotes): the raw Yahoo mid
+  read at the market time it reflects (t - 15) against the lab's corrected mid
+  read at t, each against the real price of its minute. This is the check the
+  lagged lab (candidate C3) needs before it is built: addendum B of the spec.
 
 Pure functions; research.py does the I/O.
 """
@@ -65,6 +70,18 @@ class Fill:
     exit_reason: str
 
 
+@dataclass
+class HeldQuote:
+    ticker: str
+    day: date
+    minute: float               # wall-clock minutes after 09:30 when the worker read it
+    side: str
+    strike: float
+    spot: float | None
+    raw_mid: float              # raw Yahoo mid: reflects the market at minute - DELAY
+    lab_mid: float | None       # the mid the lab priced with (delay-corrected when it ran)
+
+
 def minute_of(ts: str) -> tuple[date, float]:
     """(market date, minutes after 09:30) of an ISO timestamp."""
     local = datetime.fromisoformat(ts).astimezone(ET)
@@ -114,13 +131,16 @@ def lab_mid(row: QuoteRow, delay: int = DELAY) -> float | None:
     return price if price > 0 else None
 
 
-def contracts_needed(rows: list[QuoteRow], fills: list[Fill]) -> dict:
+def contracts_needed(rows: list[QuoteRow], fills: list[Fill],
+                     held: list[HeldQuote] = ()) -> dict:
     """{(ticker, day): {(side, strike)}}: every contract to fetch real bars for."""
     needs = defaultdict(set)
     for row in rows:
         needs[(row.ticker, row.day)].add(("call", row.strike))
     for fill in fills:
         needs[(fill.ticker, fill.day)].add((fill.side, fill.strike))
+    for quote in held:
+        needs[(quote.ticker, quote.day)].add((quote.side, quote.strike))
     return dict(needs)
 
 
@@ -174,6 +194,141 @@ def fill_gaps(fills: list[Fill], bars: dict) -> tuple[list[dict], int]:
                     "entry": gap_pct(f.entry_price, real_in), "exit": gap_pct(f.exit_price, real_out),
                     "trade": (lab_ret - real_ret) * 100.0, "real_return": real_ret * 100.0})
     return out, missing
+
+
+ATM_DOLLARS = 0.5               # |spot - strike| under this is at the money (QQQ/SPY: $1 strikes)
+HELD_TIME_BUCKETS = ((FIRST_MINUTE, 150, "09:45-11:59"), (150, 330, "12:00-14:59"),
+                     (330, CLOSE, "15:00 on"))
+
+
+def moneyness(side: str, strike: float, spot: float | None) -> str | None:
+    """'ATM', 'ITM' or 'OTM' at the live share price; None without one."""
+    if spot is None:
+        return None
+    if abs(spot - strike) < ATM_DOLLARS:
+        return "ATM"
+    in_the_money = spot > strike if side == "call" else spot < strike
+    return "ITM" if in_the_money else "OTM"
+
+
+def held_gaps(quotes: list[HeldQuote], bars: dict, delay: int = DELAY) -> list[dict]:
+    """Per held-contract quote with a real bar both in its own minute t and at
+    t - delay, from 09:45 on: the gap (% of real VWAP) of the raw mid against
+    the real price at t - delay, the market time it reflects (raw_lag: what a
+    lab running 15 minutes behind would see), of the lab's corrected mid
+    against the real price at t (lab: what the lab sees now; None without a
+    corrected mid), and of the raw mid at t (raw_now). Same rows for all three,
+    so the comparison is like for like."""
+    out = []
+    for q in quotes:
+        b = bucket(q.minute)
+        if b is None or q.minute >= CLOSE:
+            continue
+        minute = int(q.minute)
+        real_now = _real(bars, q.ticker, q.day, q.side, q.strike, minute)
+        real_then = _real(bars, q.ticker, q.day, q.side, q.strike, minute - delay)
+        if not real_now or not real_then:
+            continue
+        out.append({"ticker": q.ticker, "day": q.day, "minute": q.minute, "bucket": b,
+                    "side": q.side, "moneyness": moneyness(q.side, q.strike, q.spot),
+                    "raw_lag": gap_pct(q.raw_mid, real_then),
+                    "lab": gap_pct(q.lab_mid, real_now) if q.lab_mid else None,
+                    "raw_now": gap_pct(q.raw_mid, real_now)})
+    return out
+
+
+# Addendum B of the spec, frozen before any held quote was logged.
+C3_MIN_DAYS = 15
+C3_MIN_ROWS = 1000
+C3_MAX_MEDIAN_ABS = 3.5         # % - all held contracts (ATM calls run 2.3%)
+C3_MAX_MEDIAN_ABS_GROUP = 5.0   # % - puts, and ITM contracts, each
+C3_MAX_WIDTH_RATIO = 0.5        # raw_lag's p10..p90 width over the lab's, same rows
+
+
+def _percentile(values: list[float], q: float) -> float:
+    """Linear-interpolated percentile (q in 0..1); nan for no values."""
+    values = sorted(values)
+    if not values:
+        return math.nan
+    pos = q * (len(values) - 1)
+    low = int(pos)
+    high = min(low + 1, len(values) - 1)
+    return values[low] + (values[high] - values[low]) * (pos - low)
+
+
+def _width(values: list[float]) -> float:
+    return _percentile(values, 0.9) - _percentile(values, 0.1)
+
+
+def c3_verdict(hg: list[dict]) -> tuple[str, list[str]]:
+    """('PASS' | 'FAIL' | 'TOO FEW', reasons) under addendum B's rules: on the
+    rows where both are known, raw_lag is close to the real price (median |gap|)
+    and its spread (p10..p90) is at most half the lab's."""
+    rows = [r for r in hg if r["lab"] is not None]
+    days = {r["day"] for r in rows}
+    if len(days) < C3_MIN_DAYS or len(rows) < C3_MIN_ROWS:
+        return "TOO FEW", [f"{len(rows)} rows on {len(days)} days; the rule needs "
+                           f"{C3_MIN_ROWS} rows on {C3_MIN_DAYS} days"]
+    reasons, ok = [], True
+
+    def check(label, value, limit):
+        nonlocal ok
+        passed = not math.isnan(value) and value <= limit
+        ok = ok and passed
+        reasons.append(f"{label}: {value:.2f} (limit {limit:.2f}) {'pass' if passed else 'FAIL'}")
+
+    check("median |raw@t-15 gap| %, all", _median(abs(r["raw_lag"]) for r in rows),
+          C3_MAX_MEDIAN_ABS)
+    for label, subset in (("puts", [r for r in rows if r["side"] == "put"]),
+                          ("ITM", [r for r in rows if r["moneyness"] == "ITM"])):
+        if subset:
+            check(f"median |raw@t-15 gap| %, {label}", _median(abs(r["raw_lag"]) for r in subset),
+                  C3_MAX_MEDIAN_ABS_GROUP)
+        else:
+            reasons.append(f"median |raw@t-15 gap| %, {label}: no rows (not tested)")
+    lab_width = _width([r["lab"] for r in rows])
+    ratio = _width([r["raw_lag"] for r in rows]) / lab_width if lab_width > 0 else math.nan
+    check("p10..p90 width, raw@t-15 / lab", ratio, C3_MAX_WIDTH_RATIO)
+    return ("PASS" if ok else "FAIL"), reasons
+
+
+def held_report_lines(hg: list[dict]) -> list[str]:
+    """The held-contract table (raw quote read 15 minutes back vs the lab's
+    corrected quote now) and addendum B's verdict."""
+    lines = ["", "## Held contracts: raw quote at t-15 vs the lab's corrected quote at t", ""]
+    if not hg:
+        return lines + ["No held-contract quotes matched to real bars (held_quote_snapshots is "
+                        "empty until settings.yaml log_held_quotes is turned on)."]
+    lines += [f"{len(hg)} quotes of held contracts on {len({r['day'] for r in hg})} days. Gap % "
+              f"of the real VWAP: raw@t-15 = the raw Yahoo mid against the real price "
+              f"{DELAY} minutes earlier (a lab run {DELAY} minutes behind); lab = the corrected "
+              f"mid against the real price in its own minute (the lab today).", "",
+              "| group | n | raw@t-15 median | raw@t-15 abs | raw@t-15 p10..p90 "
+              "| lab median | lab abs | lab p10..p90 |",
+              "|---|---|---|---|---|---|---|---|"]
+
+    def row(label, rs):
+        if not rs:
+            return
+        lag = [r["raw_lag"] for r in rs]
+        lab = [r["lab"] for r in rs if r["lab"] is not None]
+        lines.append(f"| {label} | {len(rs)} | {_fmt(_median(lag))} | "
+                     f"{_fmt(_median(abs(v) for v in lag))} | "
+                     f"{_fmt(_percentile(lag, 0.1))}..{_fmt(_percentile(lag, 0.9))} | "
+                     f"{_fmt(_median(lab))} | {_fmt(_median(abs(v) for v in lab))} | "
+                     f"{_fmt(_percentile(lab, 0.1))}..{_fmt(_percentile(lab, 0.9))} |")
+
+    row("all", hg)
+    for side in ("call", "put"):
+        row(side, [r for r in hg if r["side"] == side])
+    for m in ("ATM", "ITM", "OTM"):
+        row(m, [r for r in hg if r["moneyness"] == m])
+    for lo, hi, label in HELD_TIME_BUCKETS:
+        row(label, [r for r in hg if lo <= r["minute"] < hi])
+    verdict, reasons = c3_verdict(hg)
+    lines += ["", f"C3 validation (spec addendum B): **{verdict}**", ""]
+    lines += [f"- {reason}" for reason in reasons]
+    return lines
 
 
 def day_bootstrap_ci(values_by_day: dict, draws: int = 2000, level: float = 0.90,

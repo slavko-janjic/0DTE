@@ -153,3 +153,109 @@ def test_research_bar_cache_fetches_only_days_missing_a_contract(tmp_path, monke
     assert set(bars[("SPY", DAY)]) == {("call", 600.0), ("put", 598.0)}
     assert research._fill_gap_bars(tmp_path, {("QQQ", DAY): {("call", 1.0)}}, None,
                                    fetch=False) == {}
+
+
+# --- held contracts: the raw quote read 15 minutes back (C3, addendum B) -------
+
+from analytics.fill_gap import HeldQuote  # noqa: E402
+
+
+def test_moneyness_by_side():
+    assert fill_gap.moneyness("call", 600.0, 600.3) == "ATM"
+    assert fill_gap.moneyness("call", 598.0, 600.3) == "ITM"
+    assert fill_gap.moneyness("put", 598.0, 600.3) == "OTM"
+    assert fill_gap.moneyness("put", 603.0, 600.3) == "ITM"
+    assert fill_gap.moneyness("put", 603.0, None) is None
+
+
+def test_contracts_needed_adds_held_contracts():
+    held = [HeldQuote("SPY", DAY, 60.0, "put", 597.0, 600.0, 1.0, 1.1)]
+    assert fill_gap.contracts_needed([], [], held) == {("SPY", DAY): {("put", 597.0)}}
+
+
+def test_held_gaps_read_the_raw_quote_at_the_time_it_reflects():
+    # the raw mid (1.50) is exactly the real price 15 minutes back; the lab's
+    # corrected mid (2.20) is 10% over the real price now (2.00)
+    q = HeldQuote("SPY", DAY, 60.4, "put", 602.0, 600.0, 1.50, 2.20)
+    [gap] = fill_gap.held_gaps([q], _bars({60: 2.0, 45: 1.5}, side="put", strike=602.0))
+    assert gap["raw_lag"] == pytest.approx(0.0)
+    assert gap["lab"] == pytest.approx(10.0)
+    assert gap["raw_now"] == pytest.approx(-25.0)
+    assert (gap["side"], gap["moneyness"], gap["bucket"]) == ("put", "ITM", 3)
+
+
+def test_held_gaps_need_both_real_bars_and_skip_the_open():
+    quotes = [HeldQuote("SPY", DAY, 60.0, "call", 600.0, 600.0, 1.5, 2.0),      # no bar at 45
+              HeldQuote("SPY", DAY, 10.0, "call", 600.0, 600.0, 1.5, 2.0)]      # before 09:45
+    assert fill_gap.held_gaps(quotes, _bars({60: 2.0, 10: 2.0})) == []
+    [gap] = fill_gap.held_gaps([HeldQuote("SPY", DAY, 60.0, "call", 600.0, 600.0, 1.5, None)],
+                               _bars({60: 2.0, 45: 1.5}))
+    assert gap["lab"] is None
+
+
+def _held_rows(n_days, raw_lag, lab, side="call", moneyness="ATM", per_day=80):
+    return [{"day": date(2026, 12, 1) + __import__("datetime").timedelta(days=d), "minute": 60.0,
+             "bucket": 3, "side": side, "moneyness": moneyness,
+             "raw_lag": raw_lag(i), "lab": lab(i), "raw_now": 0.0, "ticker": "SPY"}
+            for d in range(n_days) for i in range(per_day)]
+
+
+def test_c3_verdict_needs_enough_days_and_rows():
+    verdict, reasons = fill_gap.c3_verdict(_held_rows(5, lambda i: 0.0, lambda i: 0.0))
+    assert verdict == "TOO FEW" and "5 days" in reasons[0]
+
+
+def test_c3_verdict_passes_a_tight_raw_quote_and_fails_a_loose_one():
+    tight = _held_rows(16, lambda i: (i % 5) - 2.0, lambda i: (i % 21) - 10.0)
+    assert fill_gap.c3_verdict(tight)[0] == "PASS"
+    loose = _held_rows(16, lambda i: (i % 21) - 10.0, lambda i: (i % 21) - 10.0)
+    verdict, reasons = fill_gap.c3_verdict(loose)
+    assert verdict == "FAIL"
+    assert any("width" in r and "FAIL" in r for r in reasons)
+
+
+def test_c3_verdict_holds_puts_and_itm_to_their_own_limit():
+    rows = (_held_rows(16, lambda i: (i % 3) - 1.0, lambda i: (i % 21) - 10.0)
+            + _held_rows(16, lambda i: 7.0, lambda i: (i % 21) - 10.0, side="put",
+                         moneyness="ITM", per_day=10))
+    verdict, reasons = fill_gap.c3_verdict(rows)
+    assert verdict == "FAIL"
+    assert any("puts" in r and "FAIL" in r for r in reasons)
+    assert any("ITM" in r and "FAIL" in r for r in reasons)
+
+
+def test_held_report_lines_empty_and_with_rows():
+    assert "log_held_quotes" in "\n".join(fill_gap.held_report_lines([]))
+    q = HeldQuote("SPY", DAY, 60.4, "put", 602.0, 600.0, 1.50, 2.20)
+    hg = fill_gap.held_gaps([q], _bars({60: 2.0, 45: 1.5}, side="put", strike=602.0))
+    text = "\n".join(fill_gap.held_report_lines(hg))
+    assert "| put | 1 |" in text and "| ITM | 1 |" in text
+    assert "**TOO FEW**" in text
+
+
+def test_research_reads_held_quotes_0dte_only_and_survives_an_old_db(tmp_path):
+    import sqlite3
+    import research
+    from storage import db as storage
+
+    old = tmp_path / "old.db"
+    sqlite3.connect(old).close()
+    with research._connect_ro(str(old)) as con:
+        assert research._held_quote_inputs(con, DAY, DAY) == []
+
+    db_path = str(tmp_path / "new.db")
+    storage.init_db(db_path)
+    base = {"strike": 600.0, "spot": 600.2, "raw_bid": 1.0, "raw_ask": 1.2, "bid": 1.4, "ask": 1.6}
+    ts = "2026-11-02T15:30:00+00:00"     # 10:30 ET
+    storage.insert_held_quote_snapshots(db_path, "SPY", [
+        {**base, "option_type": "call", "expiration": "2026-11-02"},
+        {**base, "option_type": "put", "expiration": "2026-11-03"},          # not 0DTE
+        {**base, "option_type": "call", "expiration": "2026-11-02", "strike": 601.0,
+         "raw_bid": None},                                                   # no raw quote
+    ], timestamp=ts)
+    storage.insert_held_quote_snapshots(db_path, "IWM", [
+        {**base, "option_type": "call", "expiration": "2026-11-02"}], timestamp=ts)
+    with research._connect_ro(db_path) as con:
+        [q] = research._held_quote_inputs(con, DAY, DAY)
+    assert (q.ticker, q.side, q.strike, q.minute) == ("SPY", "call", 600.0, 60.0)
+    assert q.raw_mid == pytest.approx(1.1) and q.lab_mid == pytest.approx(1.5)

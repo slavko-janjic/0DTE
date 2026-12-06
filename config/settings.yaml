@@ -329,6 +329,16 @@ agents:
 # viewable as "before", never mixed in.
 lab_fills_honest_from: "2026-10-20"
 
+# Research log, observation only (added 2026-12-06, OFF until the user turns it
+# on). Each poll, write the raw Yahoo bid/ask (15 minutes old) and the
+# delay-corrected one of every contract the shadow lab holds into
+# held_quote_snapshots. It changes no fill, exit or position. `python
+# research.py fillgap` then checks those raw quotes, read at the market time
+# they reflect, against real option trades: the test the "run the lab 15
+# minutes behind" fix (C3, docs/superpowers/specs/2026-12-06-fill-gap-design.md)
+# needs before anyone builds it. About one row per held contract per minute.
+log_held_quotes: false
+
 shadow_strategies:
   # --- the autopilot's confidence gate, old vs new (added 2026-09-25) --------
   # Both mirror the real autopilot: QQQ/SPY, the 30-90 min window, the

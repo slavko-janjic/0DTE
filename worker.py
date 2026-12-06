@@ -358,6 +358,43 @@ def record_quote_snapshot(ticker: str, config: dict, db_path: str,
     )
 
 
+def record_held_quotes(ticker: str, config: dict, db_path: str,
+                       chain: market_data.OptionChainSnapshot | None,
+                       open_rows) -> int:
+    """Logs the raw (15-minute-old) and delay-corrected bid/ask of every
+    contract the shadow lab holds in this ticker, once per poll, into
+    held_quote_snapshots. Opt-in: settings.yaml log_held_quotes (default off).
+
+    Observation only - it reads the same chain row find_contract_price prices
+    from and changes no fill, exit or position. One row per distinct contract
+    (several strategies can hold the same one). Market hours only, like the ATM
+    quote log; contracts not in this chain (another expiry) are skipped.
+    Returns the number of rows written."""
+    if not config.get("log_held_quotes", False):
+        return 0
+    if chain is None or not open_rows or not is_market_open(config):
+        return 0
+    held: dict[tuple, int] = {}
+    for row in open_rows:
+        key = (row["option_type"], float(row["strike"]), row["expiration"])
+        held[key] = held.get(key, 0) + 1
+    corrected = bool(getattr(chain, "delay_corrected", False))
+    since_open = minutes_since_market_open(config)
+    rows = []
+    for (option_type, strike, expiration), count in sorted(held.items()):
+        contract = market_data.find_contract_row(chain, option_type, strike, expiration)
+        if contract is None:
+            continue
+        raw_bid, raw_ask, _, _ = market_data.contract_quote(contract, raw=True)
+        bid, ask, _, _ = market_data.contract_quote(contract)
+        rows.append({"option_type": option_type, "strike": strike, "expiration": expiration,
+                     "spot": chain.spot, "spot_at_quote": getattr(chain, "spot_at_quote", None),
+                     "raw_bid": raw_bid, "raw_ask": raw_ask, "bid": bid, "ask": ask,
+                     "delay_corrected": int(corrected), "minutes_since_open": since_open,
+                     "positions": count})
+    return storage.insert_held_quote_snapshots(db_path, ticker, rows)
+
+
 def _gamma_from_chain(chain: market_data.OptionChainSnapshot | None,
                       config: dict) -> tuple[float | None, str | None]:
     """Normalized dealer-gamma score (-1..1) and its regime label from an
@@ -622,6 +659,11 @@ def process_shadow_strategies(ticker: str, config: dict, db_path: str,
     open_by_strategy = {}
     for row in open_rows:
         open_by_strategy.setdefault(row["strategy"], []).append(row)
+    # the held contracts' raw quotes (opt-in research log); never blocks the exits below
+    try:
+        record_held_quotes(ticker, config, db_path, chain, open_rows)
+    except Exception as exc:
+        print(f"[{ticker}] held quote log failed: {exc}")
 
     for strategy in strategies:
         name = strategy.get("name")

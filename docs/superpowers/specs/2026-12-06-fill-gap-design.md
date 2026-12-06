@@ -236,3 +236,38 @@ says little either way.
 3. **Late-day valuations are badly low** (-16% at 15:30, -34% at 15:45). Anything
    that exits at the 15:30 time cutoff or is valued then is understated. Watch
    this for hold-to-cutoff strategies such as the Fed-day straddle.
+
+## Addendum B — validating C3 on held contracts (frozen before any held quote was logged)
+
+Committed 2026-12-06 with the logger itself, before a single held-contract quote
+exists. The lagged lab (proposal 2) rests on one claim: a raw Yahoo quote, read
+at the market time it reflects, is close to the real price for the contracts the
+lab actually holds (puts, ITM strikes, strikes drifted from ATM), not just for the
+ATM call the quote log covers (2.3% there, Part 1).
+
+- **Data:** `held_quote_snapshots`, written by the worker when
+  `settings.yaml log_held_quotes` is on (default off; the user turns it on). One
+  row per distinct held contract per poll, market hours only: raw bid/ask, the
+  delay-corrected bid/ask the lab priced with, the live share price, the share
+  price 15 minutes earlier, and how many positions hold it. Nothing about fills or
+  exits changes.
+- **Rows used:** 0DTE contracts of SPY and QQQ, from 09:45 to 15:59, with a real
+  Alpaca 1-minute bar both in the wall minute t of the poll and at t − 15, and
+  with both a raw mid and a corrected mid. raw@t-15 = the gap
+  (mid / VWAP − 1, %) of the raw mid against the real VWAP at t − 15; lab = the
+  same for the corrected mid against the real VWAP at t.
+- **Minimum sample:** 1,000 such rows on at least 15 trading days; until then the
+  verdict is TOO FEW and nothing is concluded.
+- **C3 is validated when all of these hold:**
+  1. median |raw@t-15| over all rows ≤ 3.5% (1.5 × the ATM call's 2.3%);
+  2. median |raw@t-15| ≤ 5.0% for puts, and separately for ITM contracts
+     (|share − strike| ≥ $0.50 on the in-the-money side), wherever they have rows;
+  3. the p10..p90 width of raw@t-15 is at most half the p10..p90 width of lab on
+     the same rows (false stops come from the spread of the error, not its level).
+- `python research.py fillgap` prints the table (all, call, put, ATM/ITM/OTM,
+  09:45-11:59 / 12:00-14:59 / 15:00 on) and this verdict
+  (`analytics.fill_gap.c3_verdict`).
+
+A pass is a design recommendation only: building the lagged lab is a worker
+change that needs the user's go-ahead. A fail means the raw quotes of held
+contracts are themselves off, and the lab's gap can't be fixed from Yahoo data.

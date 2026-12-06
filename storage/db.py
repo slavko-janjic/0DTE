@@ -167,6 +167,32 @@ CREATE TABLE IF NOT EXISTS quote_snapshots (
 CREATE INDEX IF NOT EXISTS idx_quote_snapshots_ticker_time
     ON quote_snapshots (ticker, timestamp DESC);
 
+-- The quotes of every contract the shadow lab HOLDS, once per poll: Yahoo's raw
+-- bid/ask (15 minutes old) next to the delay-corrected ones the lab priced
+-- with. Opt-in (settings.yaml log_held_quotes). Kept apart from quote_snapshots
+-- on purpose: research.py calibrate and the lag profile assume one ATM call row
+-- per minute there. Read by research.py fillgap against real option trades, to
+-- test running the lab 15 minutes behind on raw quotes (fill-gap spec, C3).
+CREATE TABLE IF NOT EXISTS held_quote_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker TEXT NOT NULL,
+    timestamp TEXT NOT NULL,        -- UTC ISO, when the worker read the chain
+    option_type TEXT NOT NULL,      -- 'call' or 'put'
+    strike REAL NOT NULL,
+    expiration TEXT NOT NULL,
+    spot REAL,                      -- the live share price at the poll
+    spot_at_quote REAL,             -- the share price 15 minutes earlier (what the quote reflects)
+    raw_bid REAL,                   -- as Yahoo sent them
+    raw_ask REAL,
+    bid REAL,                       -- as the lab priced them (delay-corrected)
+    ask REAL,
+    delay_corrected INTEGER NOT NULL DEFAULT 0,  -- 0: no correction ran, bid/ask = raw
+    minutes_since_open REAL,
+    positions INTEGER               -- how many open shadow positions hold this contract
+);
+CREATE INDEX IF NOT EXISTS idx_held_quote_snapshots_ticker_time
+    ON held_quote_snapshots (ticker, timestamp DESC);
+
 -- (news_snapshots - the headlines behind the removed trump_news signal - is no
 -- longer created. Databases that have it keep it untouched; nothing reads it.)
 
@@ -703,6 +729,41 @@ def get_latest_quote(db_path: str | Path, ticker: str) -> sqlite3.Row | None:
             "SELECT * FROM quote_snapshots WHERE ticker = ? ORDER BY timestamp DESC LIMIT 1",
             (ticker,),
         ).fetchone()
+
+
+_HELD_QUOTE_FIELDS = ("option_type", "strike", "expiration", "spot", "spot_at_quote",
+                      "raw_bid", "raw_ask", "bid", "ask", "delay_corrected",
+                      "minutes_since_open", "positions")
+
+
+def insert_held_quote_snapshots(db_path: str | Path, ticker: str, rows: list[dict],
+                                timestamp: str | None = None) -> int:
+    """Logs one poll's quotes of the held shadow contracts (held_quote_snapshots),
+    all under one timestamp. Each row is a dict of _HELD_QUOTE_FIELDS (missing
+    keys are NULL, except delay_corrected: 0). Returns how many rows were written."""
+    if not rows:
+        return 0
+    ts = timestamp or _now()
+    values = [(ticker, ts, *({"delay_corrected": 0, **row}.get(f) for f in _HELD_QUOTE_FIELDS))
+              for row in rows]
+    with connect(db_path) as conn:
+        conn.executemany(
+            f"INSERT INTO held_quote_snapshots (ticker, timestamp, {', '.join(_HELD_QUOTE_FIELDS)}) "
+            f"VALUES (?, ?, {', '.join('?' * len(_HELD_QUOTE_FIELDS))})", values)
+    return len(values)
+
+
+def get_held_quote_snapshots(db_path: str | Path, ticker: str | None = None,
+                             since: str | None = None) -> list[sqlite3.Row]:
+    """Oldest-first held-contract quotes, optionally for one ticker and from an
+    ISO timestamp/date on."""
+    sql, args = "SELECT * FROM held_quote_snapshots WHERE 1 = 1", []
+    if ticker is not None:
+        sql, args = sql + " AND ticker = ?", args + [ticker]
+    if since is not None:
+        sql, args = sql + " AND timestamp >= ?", args + [since]
+    with connect(db_path) as conn:
+        return conn.execute(sql + " ORDER BY timestamp ASC, id ASC", args).fetchall()
 
 
 # --- shadow strategy positions (virtual book, no balance impact) ------------

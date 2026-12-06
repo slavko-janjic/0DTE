@@ -1159,6 +1159,31 @@ def _fill_gap_inputs(con: sqlite3.Connection, since: date, until: date):
     return fill_gap.attach_spot_then(rows), fills
 
 
+def _held_quote_inputs(con: sqlite3.Connection, since: date, until: date) -> list:
+    """The held shadow contracts' logged quotes (held_quote_snapshots, opt-in via
+    settings.yaml log_held_quotes), 0DTE only - the real bars are fetched for
+    contracts expiring that day. Empty for a database without the table."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                       "AND name = 'held_quote_snapshots'").fetchone():
+        return []
+    quotes = []
+    for r in con.execute("SELECT ticker, timestamp, option_type, strike, expiration, spot, "
+                         "raw_bid, raw_ask, bid, ask FROM held_quote_snapshots "
+                         "WHERE timestamp >= ? ORDER BY timestamp, id", (since.isoformat(),)):
+        day, minute = fill_gap.minute_of(r["timestamp"])
+        raw_bid, raw_ask = r["raw_bid"], r["raw_ask"]
+        if (r["ticker"] not in TICKERS or day > until or r["expiration"] != day.isoformat()
+                or not (0 <= minute < fill_gap.CLOSE)
+                or not raw_bid or not raw_ask or raw_ask < raw_bid):
+            continue
+        bid, ask = r["bid"], r["ask"]
+        lab_mid = (bid + ask) / 2 if bid and ask and ask >= bid else None
+        quotes.append(fill_gap.HeldQuote(r["ticker"], day, minute, r["option_type"],
+                                         float(r["strike"]), r["spot"],
+                                         (raw_bid + raw_ask) / 2, lab_mid))
+    return quotes
+
+
 def _fill_gap_bars(cache: Path, needs: dict, keys, fetch: bool) -> dict:
     """{(ticker, day): {(side, strike): {minute: vwap}}} from history/fill_gap/,
     one JSON file per ticker-day; a day is (re)fetched when it lacks a needed
@@ -1191,14 +1216,17 @@ def cmd_fillgap(config: dict, since: str, fetch: bool, report: str | None) -> No
     until = date.today() - timedelta(days=1)    # the free plan serves up to yesterday
     with _connect_ro(db) as con:
         rows, fills = _fill_gap_inputs(con, date.fromisoformat(since), until)
-    needs = fill_gap.contracts_needed(rows, fills)
+        held = _held_quote_inputs(con, date.fromisoformat(since), until)
+    needs = fill_gap.contracts_needed(rows, fills, held)
     keys = history.load_keys(Path(db).parent) if fetch else None
-    print(f"{len(rows)} quote rows and {len(fills)} closed 0DTE lab fills since {since}; "
-          f"real bars for {len(needs)} ticker-days" + (" (fetching what's missing)" if fetch else ""))
+    print(f"{len(rows)} quote rows, {len(fills)} closed 0DTE lab fills and {len(held)} "
+          f"held-contract quotes since {since}; real bars for {len(needs)} ticker-days"
+          + (" (fetching what's missing)" if fetch else ""))
     bars = _fill_gap_bars(cache, needs, keys, fetch)
     qg = fill_gap.quote_gaps(rows, bars)
     fg, missing = fill_gap.fill_gaps(fills, bars)
-    text = "\n".join(fill_gap.report_lines(qg, fg, missing))
+    hg = fill_gap.held_gaps(held, bars)
+    text = "\n".join(fill_gap.report_lines(qg, fg, missing) + fill_gap.held_report_lines(hg))
     print(text)
     if report:
         Path(report).write_text(text + "\n", encoding="utf-8")

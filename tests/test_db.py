@@ -725,3 +725,38 @@ def test_backup_is_one_self_contained_file_with_everything_committed(tmp_path):
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
         assert conn.execute("SELECT balance FROM account").fetchone()[0] == 1234.0
     assert sorted(p.name for p in target.parent.iterdir()) == [target.name]
+
+
+# --- held-contract quote log (opt-in research table) --------------------------
+
+def test_held_quote_snapshots_roundtrip_under_one_timestamp(tmp_path):
+    db_path = make_temp_db(tmp_path)
+    rows = [
+        {"option_type": "call", "strike": 600.0, "expiration": "2026-12-07", "spot": 601.2,
+         "spot_at_quote": 600.4, "raw_bid": 1.10, "raw_ask": 1.14, "bid": 1.52, "ask": 1.56,
+         "delay_corrected": 1, "minutes_since_open": 42.5, "positions": 3},
+        {"option_type": "put", "strike": 598.0, "expiration": "2026-12-07", "raw_bid": 0.40,
+         "raw_ask": 0.43},   # missing keys are stored as NULL
+    ]
+    assert storage.insert_held_quote_snapshots(db_path, "SPY", rows,
+                                               timestamp="2026-12-07T15:12:00+00:00") == 2
+    stored = storage.get_held_quote_snapshots(db_path, "SPY")
+    assert [r["option_type"] for r in stored] == ["call", "put"]
+    assert {r["timestamp"] for r in stored} == {"2026-12-07T15:12:00+00:00"}
+    assert (stored[0]["raw_bid"], stored[0]["bid"], stored[0]["positions"]) == (1.10, 1.52, 3)
+    assert stored[1]["bid"] is None and stored[1]["delay_corrected"] == 0
+    assert storage.get_held_quote_snapshots(db_path, "QQQ") == []
+    assert storage.get_held_quote_snapshots(db_path, since="2026-12-08") == []
+
+
+def test_held_quotes_stay_out_of_the_atm_quote_log(tmp_path):
+    # research.py calibrate assumes one ATM call row per minute in quote_snapshots
+    db_path = make_temp_db(tmp_path)
+    storage.insert_held_quote_snapshots(db_path, "SPY", [
+        {"option_type": "put", "strike": 598.0, "expiration": "2026-12-07"}])
+    assert storage.get_quote_history(db_path) == []
+
+
+def test_insert_held_quote_snapshots_with_nothing_writes_nothing(tmp_path):
+    db_path = make_temp_db(tmp_path)
+    assert storage.insert_held_quote_snapshots(db_path, "SPY", []) == 0
