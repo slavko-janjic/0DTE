@@ -1131,3 +1131,102 @@ def test_morning_scores_are_saved_with_the_day_setup(tmp_path, monkeypatch):
     worker.morning_scores_for("QQQ", config, db_path)
     setup = storage.get_day_setup(db_path, "QQQ", today)
     assert setup["gap_pct"] == 0.3 and setup["morning"]["orb15"] == 0.4      # merged, not replaced
+
+
+# --- held-contract quote log (opt-in, observation only) -------------------------
+
+import pandas as _pd  # noqa: E402
+
+HELD_EXP = "2099-01-02"   # far future: never "expired"
+
+
+def _held_chain():
+    """A delay-corrected chain: corrected bid/ask plus the raw_* Yahoo quotes."""
+    calls = _pd.DataFrame({"strike": [500.0, 501.0], "bid": [2.00, 1.50], "ask": [2.10, 1.60],
+                           "raw_bid": [1.70, 1.25], "raw_ask": [1.80, 1.35]})
+    puts = _pd.DataFrame({"strike": [499.0], "bid": [1.00], "ask": [1.10],
+                          "raw_bid": [1.20], "raw_ask": [1.30]})
+    return worker.market_data.OptionChainSnapshot(
+        ticker="QQQ", expiration=HELD_EXP, spot=500.4, calls=calls, puts=puts,
+        spot_at_quote=499.6, delay_corrected=True)
+
+
+def _held_db(tmp_path):
+    db_path = str(tmp_path / "held.db")
+    storage.init_db(db_path)
+    for strategy, side, strike in (("a", "call", 500.0), ("b", "call", 500.0),
+                                   ("c", "put", 499.0), ("d", "call", 777.0)):
+        storage.open_shadow_position(db_path, strategy, "QQQ", side, strike, HELD_EXP, 2.0, {})
+    return db_path
+
+
+def _held_rows(db_path):
+    with storage.connect(db_path) as conn:
+        return conn.execute("SELECT * FROM held_quote_snapshots ORDER BY option_type, strike").fetchall()
+
+
+def test_held_quote_log_is_off_by_default(tmp_path, monkeypatch):
+    db_path = _held_db(tmp_path)
+    _patch_market_clock(monkeypatch)
+    open_rows = storage.get_open_shadow_positions(db_path, "QQQ")
+    assert worker.record_held_quotes("QQQ", SHADOW_CONFIG, db_path, _held_chain(), open_rows) == 0
+    assert _held_rows(db_path) == []
+
+
+def test_held_quote_log_writes_raw_and_corrected_once_per_contract(tmp_path, monkeypatch):
+    db_path = _held_db(tmp_path)
+    _patch_market_clock(monkeypatch, since_open=42.0)
+    config = {**SHADOW_CONFIG, "log_held_quotes": True}
+    open_rows = storage.get_open_shadow_positions(db_path, "QQQ")
+    # two strategies share the 500 call; the 777 call isn't in the chain: skipped
+    assert worker.record_held_quotes("QQQ", config, db_path, _held_chain(), open_rows) == 2
+    call, put = _held_rows(db_path)
+    assert (call["option_type"], call["strike"], call["positions"]) == ("call", 500.0, 2)
+    assert (call["raw_bid"], call["raw_ask"], call["bid"], call["ask"]) == (1.70, 1.80, 2.00, 2.10)
+    assert (call["spot"], call["spot_at_quote"], call["delay_corrected"]) == (500.4, 499.6, 1)
+    assert call["minutes_since_open"] == 42.0 and call["expiration"] == HELD_EXP
+    assert (put["strike"], put["raw_bid"], put["bid"], put["positions"]) == (499.0, 1.20, 1.00, 1)
+
+
+def test_held_quote_log_skips_closed_market_and_missing_chain(tmp_path, monkeypatch):
+    db_path = _held_db(tmp_path)
+    config = {**SHADOW_CONFIG, "log_held_quotes": True}
+    open_rows = storage.get_open_shadow_positions(db_path, "QQQ")
+    _patch_market_clock(monkeypatch, open_=False)
+    assert worker.record_held_quotes("QQQ", config, db_path, _held_chain(), open_rows) == 0
+    _patch_market_clock(monkeypatch)
+    assert worker.record_held_quotes("QQQ", config, db_path, None, open_rows) == 0
+    assert _held_rows(db_path) == []
+
+
+def test_held_quote_log_changes_no_shadow_outcome(tmp_path, monkeypatch):
+    """Same chain, same positions: on or off, the lab's prices and exits match."""
+    results = {}
+    for flag in (False, True):
+        db_path = str(tmp_path / f"same_{flag}.db")
+        storage.init_db(db_path)
+        storage.open_shadow_position(db_path, "baseline", "QQQ", "call", 500.0, HELD_EXP, 3.5, {})
+        storage.open_shadow_position(db_path, "baseline", "QQQ", "put", 499.0, HELD_EXP, 1.0, {})
+        _patch_market_clock(monkeypatch, since_open=200.0, to_close=190.0)
+        config = {**SHADOW_CONFIG, "log_held_quotes": flag}
+        worker.process_shadow_strategies("QQQ", config, db_path, _held_chain(),
+                                         _shadow_signal(), None)
+        with storage.connect(db_path) as conn:
+            results[flag] = [tuple(r) for r in conn.execute(
+                "SELECT option_type, strike, status, current_price, exit_price, exit_reason "
+                "FROM shadow_positions ORDER BY id")]
+        assert len(_held_rows(db_path)) == (2 if flag else 0)
+    assert results[False] == results[True]
+    assert results[True][0][2] == "closed"    # the 500 call hit its stop at the corrected bid
+
+
+def test_held_quote_log_failure_never_blocks_exits(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "held_fail.db")
+    storage.init_db(db_path)
+    storage.open_shadow_position(db_path, "baseline", "QQQ", "call", 500.0, HELD_EXP, 3.5, {})
+    _patch_market_clock(monkeypatch, since_open=200.0, to_close=190.0)
+    monkeypatch.setattr(worker.storage, "insert_held_quote_snapshots",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk full")))
+    worker.process_shadow_strategies("QQQ", {**SHADOW_CONFIG, "log_held_quotes": True},
+                                     db_path, _held_chain(), _shadow_signal(), None)
+    assert storage.get_open_shadow_positions(db_path, "QQQ") == []    # stop still fired

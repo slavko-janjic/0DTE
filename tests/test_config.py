@@ -108,3 +108,8 @@ def test_guard_is_skipped_for_an_explicit_copy(tmp_path, monkeypatch):
 
 def test_legacy_path_is_the_old_in_project_location():
     assert config_mod.LEGACY_DB_PATH == PROJECT_ROOT / "storage" / "0dte.db"
+
+
+def test_shipped_settings_keep_the_held_quote_log_off():
+    # an opt-in research log: the user turns it on, not a merge
+    assert load_settings().get("log_held_quotes") is False
