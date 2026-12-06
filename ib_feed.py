@@ -107,7 +107,11 @@ def _setup_logging(log_dir: Path | None) -> None:
                                             backupCount=2, encoding="utf-8"))
     logging.basicConfig(level=logging.INFO, handlers=handlers,
                         format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("ib_async").setLevel(logging.WARNING)
+    # ib_async logs every refused connect (twice) and, until OPRA is active, a
+    # "not subscribed, delayed data" error per contract per poll: thousands of
+    # lines a day. The feed logs outages and failed tickers itself, and every
+    # row records live/delayed, so only its critical messages get through.
+    logging.getLogger("ib_async").setLevel(logging.CRITICAL)
 
 
 def _note(summary: dict) -> str:
@@ -138,7 +142,12 @@ def main() -> None:
     tz = ZoneInfo(config["market_hours"].get("timezone", "America/New_York"))
 
     if args.once:
-        source.connect()
+        try:
+            source.connect()
+        except Exception as exc:  # noqa: BLE001
+            print(f"IB Gateway not reachable at {settings['host']}:{settings['port']} ({exc}). "
+                  "Is it running and logged in, with socket clients enabled?")
+            sys.exit(1)
         summary = poll_once(source, config, db_path, datetime.now(tz))
         print(_note(summary))
         for error in summary["errors"]:
