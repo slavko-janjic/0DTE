@@ -110,6 +110,7 @@ def test_legacy_path_is_the_old_in_project_location():
     assert config_mod.LEGACY_DB_PATH == PROJECT_ROOT / "storage" / "0dte.db"
 
 
-def test_shipped_settings_keep_the_held_quote_log_off():
-    # an opt-in research log: the user turns it on, not a merge
-    assert load_settings().get("log_held_quotes") is False
+def test_shipped_settings_have_the_held_quote_log_on():
+    # an opt-in research log, turned on by the user on 2026-12-06 to collect the
+    # raw quotes the C3 check needs (fill-gap design)
+    assert load_settings().get("log_held_quotes") is True
