@@ -193,6 +193,39 @@ CREATE TABLE IF NOT EXISTS held_quote_snapshots (
 CREATE INDEX IF NOT EXISTS idx_held_quote_snapshots_ticker_time
     ON held_quote_snapshots (ticker, timestamp DESC);
 
+-- IBKR option quotes, written by ib_feed.py (its own process and scheduled task,
+-- docs/superpowers/specs/2026-12-06-ib-quote-feed-design.md): the ATM strikes
+-- and every contract the shadow lab holds, about once a minute. data_type says
+-- whether IBKR sent the quote live or delayed (live needs the OPRA subscription).
+-- Observation only: nothing prices or trades from it yet.
+CREATE TABLE IF NOT EXISTS ib_quote_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker TEXT NOT NULL,
+    timestamp TEXT NOT NULL,        -- UTC ISO, when the feed asked IBKR
+    option_type TEXT NOT NULL,      -- 'call' or 'put'
+    strike REAL NOT NULL,
+    expiration TEXT NOT NULL,       -- YYYY-MM-DD
+    bid REAL,
+    ask REAL,
+    bid_size REAL,
+    ask_size REAL,
+    last REAL,
+    spot REAL,                      -- the share price IBKR gave in the same poll
+    data_type TEXT,                 -- live | frozen | delayed | delayed_frozen
+    minutes_since_open REAL
+);
+CREATE INDEX IF NOT EXISTS idx_ib_quote_snapshots_ticker_time
+    ON ib_quote_snapshots (ticker, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS ib_feed_heartbeat (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    pid INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,       -- UTC ISO
+    connected INTEGER NOT NULL,     -- 1 while the gateway connection is up
+    data_type TEXT,                 -- the latest quotes' type: live / delayed / ...
+    note TEXT                       -- e.g. "rows 30, delayed", "market closed", "gateway down"
+);
+
 -- (news_snapshots - the headlines behind the removed trump_news signal - is no
 -- longer created. Databases that have it keep it untouched; nothing reads it.)
 
@@ -764,6 +797,58 @@ def get_held_quote_snapshots(db_path: str | Path, ticker: str | None = None,
         sql, args = sql + " AND timestamp >= ?", args + [since]
     with connect(db_path) as conn:
         return conn.execute(sql + " ORDER BY timestamp ASC, id ASC", args).fetchall()
+
+
+# --- IBKR quote feed (ib_feed.py) -------------------------------------------
+
+_IB_QUOTE_FIELDS = ("option_type", "strike", "expiration", "bid", "ask", "bid_size",
+                    "ask_size", "last", "spot", "data_type", "minutes_since_open")
+
+
+def insert_ib_quote_snapshots(db_path: str | Path, ticker: str, rows: list[dict],
+                              timestamp: str | None = None) -> int:
+    """Logs one poll's IBKR quotes for a ticker, all under one timestamp. Each
+    row is a dict of _IB_QUOTE_FIELDS (missing keys are NULL). Returns how many
+    rows were written."""
+    if not rows:
+        return 0
+    ts = timestamp or _now()
+    values = [(ticker, ts, *(row.get(f) for f in _IB_QUOTE_FIELDS)) for row in rows]
+    with connect(db_path) as conn:
+        conn.executemany(
+            f"INSERT INTO ib_quote_snapshots (ticker, timestamp, {', '.join(_IB_QUOTE_FIELDS)}) "
+            f"VALUES (?, ?, {', '.join('?' * len(_IB_QUOTE_FIELDS))})", values)
+    return len(values)
+
+
+def get_ib_quote_snapshots(db_path: str | Path, ticker: str | None = None,
+                           since: str | None = None) -> list[sqlite3.Row]:
+    """Oldest-first IBKR quotes, optionally for one ticker and from an ISO
+    timestamp/date on."""
+    sql, args = "SELECT * FROM ib_quote_snapshots WHERE 1 = 1", []
+    if ticker is not None:
+        sql, args = sql + " AND ticker = ?", args + [ticker]
+    if since is not None:
+        sql, args = sql + " AND timestamp >= ?", args + [since]
+    with connect(db_path) as conn:
+        return conn.execute(sql + " ORDER BY timestamp ASC, id ASC", args).fetchall()
+
+
+def set_ib_feed_heartbeat(db_path: str | Path, pid: int, connected: bool,
+                          data_type: str | None, note: str) -> None:
+    with connect(db_path) as conn:
+        conn.execute(
+            """INSERT INTO ib_feed_heartbeat (id, pid, updated_at, connected, data_type, note)
+               VALUES (1, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET pid = excluded.pid, updated_at = excluded.updated_at,
+                   connected = excluded.connected, data_type = excluded.data_type,
+                   note = excluded.note""",
+            (pid, _now(), int(bool(connected)), data_type, note))
+
+
+def get_ib_feed_heartbeat(db_path: str | Path) -> sqlite3.Row | None:
+    with connect(db_path) as conn:
+        return conn.execute("SELECT * FROM ib_feed_heartbeat WHERE id = 1").fetchone()
 
 
 # --- shadow strategy positions (virtual book, no balance impact) ------------

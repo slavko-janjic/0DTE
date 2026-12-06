@@ -339,6 +339,24 @@ lab_fills_honest_from: "2026-10-20"
 # needs before anyone builds it. About one row per held contract per minute.
 log_held_quotes: true             # turned on by the user 2026-12-06
 
+# IBKR quote feed (ib_feed.py, scheduled task 0DTE-IBFeed; added 2026-12-06,
+# docs/superpowers/specs/2026-12-06-ib-quote-feed-design.md). Records IBKR
+# bid/ask for these tickers' options about once a minute in market hours into
+# ib_quote_snapshots: the ATM strike and `strikes_each_side` either side (today's
+# expiry, else the nearest; TQQQ lists Mon/Wed/Fri only), plus every contract
+# the shadow lab holds. Observation only: nothing prices or trades from it.
+# Needs IB Gateway running and logged in by the user, with "Read-Only API"
+# ticked; 4001 is the live gateway's port. Quotes are delayed until the OPRA
+# subscription is active - each row says live or delayed. Re-read every cycle.
+ib_feed:
+  enabled: true
+  host: 127.0.0.1
+  port: 4001
+  client_id: 31
+  tickers: [SPY, QQQ, TQQQ]
+  strikes_each_side: 2
+  poll_seconds: 60
+
 shadow_strategies:
   # --- the autopilot's confidence gate, old vs new (added 2026-09-25) --------
   # Both mirror the real autopilot: QQQ/SPY, the 30-90 min window, the
