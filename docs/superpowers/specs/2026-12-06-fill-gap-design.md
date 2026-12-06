@@ -103,3 +103,46 @@ C1 passes when, on the test period, all three hold:
 If C1 fails, the write-up says so and recommends nothing live. Whatever the result,
 nothing in the worker changes without the user's go-ahead: a fix ships behind a
 setting that defaults to the current behaviour.
+
+## Addendum A (committed after Parts 1-2 were run, before Part 3 was run)
+
+Parts 1-2 result, recorded here before going further: C1 passed rule 1 and failed
+rules 2 and 3, so it is not proposed as the fix. Exploratory checks after that run
+(fit days, and the full sample where marked) showed: the repriced quote's error has
+deciles of about -8% / +13% around its median and persists for minutes
+(autocorrelation 0.67 at 1 minute, 0.49 at 10); repricing the REAL 15-minute-old
+price with exact share prices leaves almost as much (deciles -8.6% / +8.5%, all
+days); and stop-loss exits sit 6.2 points below the real price while profit-target
+exits sit 5.9 points above it. Hypothesis M: the trade gap comes from this noise
+meeting threshold exits, not from the level bias (which hits entry and exit alike
+and cancels in a trade's return).
+
+### Part 3 — simulation (frozen here)
+
+- **Positions:** the test-period shadow positions of Part 2 whose strategy has an
+  exit config in the current `config/settings.yaml`. Real path P(m) = the real VWAP
+  of the contract at minute m, forward-filled over missing minutes; skipped if
+  there is no real bar at the entry minute.
+- **Exit engine:** `paper_trading.engine.evaluate_exit` with the strategy's exit
+  config, minutes_to_close = 390 − m, no composite score (no signal reversal), no
+  catalyst rule, the high-water mark updated each minute. If nothing fires by
+  minute 389, the exit is at P(389).
+- **Price paths fed to the engine:** truth T = P(m); N0 = P(m)·exp(e0(m)); N1 =
+  P(m)·exp(e1(m)). e0 = the C0 log gap, log(C0 mid / real VWAP), minute by minute
+  from one randomly drawn FIT ticker-day of the same ticker. e1 = the lagged raw
+  quote's log gap, log(raw Yahoo mid logged at wall minute m + 15 / real VWAP at
+  m), drawn the same way: what the lab would see if it ran its option side 15
+  minutes behind on the raw quotes (candidate **C3**). Missing minutes are
+  forward-filled; a drawn day missing more than 20% of the needed minutes is
+  redrawn. 50 draws per position, fixed seed.
+- **Metrics (means over positions and draws):** G_same = the noisy path's return
+  minus the real return at the same entry and exit minutes (the analogue of the
+  observed trade gap); G_rule = the noisy path's return minus the truth path's
+  return under the same rules (the bias a real-time trader would not have).
+- **M passes** when the mean G_same under N0 is negative and within 3 points of
+  the observed mean trade gap of Part 2.
+- **C3 passes** when |mean G_rule under N1| is at most half of |mean G_rule under
+  N0| and at most 1.5 points.
+
+A pass for C3 is a design recommendation only: running the lab 15 minutes behind
+is a worker change that needs the user's go-ahead.
