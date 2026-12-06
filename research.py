@@ -13,6 +13,8 @@
     python research.py fetch --options           # real 0DTE option minute bars (Alpaca, Feb 2024 on)
     python research.py calibrate-options         # half-spreads for the real-price replay
     python research.py realprice [--report PATH] # the 12 pre-registered real-price tests
+    python research.py fillgap [--since DATE] [--no-fetch] [--report PATH]
+                                                 # the lab's fills vs real option trades
 
 Spec: docs/superpowers/specs/2026-10-19-signal-research-lab-design.md.
 Reads the live database read-only. `fetch` and `calibrate` write only to the
@@ -27,7 +29,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from analytics import intraday_lab, option_replay, option_sim, premarket_lab, session_lab, share_lab
+from analytics import fill_gap, intraday_lab, option_replay, option_sim, premarket_lab, session_lab, share_lab
 from paper_trading.costs import round_trip_fees
 from config import database_path, load_settings
 from data import history, option_history
@@ -1129,6 +1131,79 @@ def cmd_realprice(config: dict, report: str | None) -> None:
         Path(report).write_text(text + "\n", encoding="utf-8")
         print(f"\nWrote {report}")
 
+FILL_GAP_SINCE = "2026-10-20"   # first session priced by the delay correction (PR #27)
+
+
+def _fill_gap_inputs(con: sqlite3.Connection, since: date, until: date):
+    rows = []
+    for r in con.execute("SELECT ticker, timestamp, strike, spot, bid, ask FROM quote_snapshots "
+                         "WHERE option_type = 'call' AND timestamp >= ? ORDER BY timestamp",
+                         (since.isoformat(),)):
+        day, minute = fill_gap.minute_of(r["timestamp"])
+        if (r["ticker"] in TICKERS and day <= until and 0 <= minute < fill_gap.CLOSE
+                and r["spot"] and r["bid"] and r["ask"] and r["ask"] >= r["bid"]):
+            rows.append(fill_gap.QuoteRow(r["ticker"], day, minute, r["strike"], r["spot"],
+                                          (r["bid"] + r["ask"]) / 2))
+    fills = []
+    for r in con.execute("SELECT strategy, ticker, option_type, strike, expiration, entry_price, "
+                         "entry_time, exit_price, exit_time, exit_reason FROM shadow_positions "
+                         "WHERE status = 'closed' AND exit_time IS NOT NULL AND entry_time >= ?",
+                         (since.isoformat(),)):
+        day, entry_minute = fill_gap.minute_of(r["entry_time"])
+        exit_day, exit_minute = fill_gap.minute_of(r["exit_time"])
+        if (r["ticker"] in TICKERS and r["expiration"] == day.isoformat() and exit_day == day
+                and day <= until and r["exit_price"] is not None):
+            fills.append(fill_gap.Fill(r["strategy"], r["ticker"], day, r["option_type"],
+                                       r["strike"], entry_minute, exit_minute, r["entry_price"],
+                                       r["exit_price"], r["exit_reason"]))
+    return fill_gap.attach_spot_then(rows), fills
+
+
+def _fill_gap_bars(cache: Path, needs: dict, keys, fetch: bool) -> dict:
+    """{(ticker, day): {(side, strike): {minute: vwap}}} from history/fill_gap/,
+    one JSON file per ticker-day; a day is (re)fetched when it lacks a needed
+    contract."""
+    folder = cache / "fill_gap"
+    folder.mkdir(parents=True, exist_ok=True)
+    bars = {}
+    for (ticker, day), contracts in sorted(needs.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        path = folder / f"{ticker}_{day.isoformat()}.json"
+        stored = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        have = {(s, float(k)) for s, k in stored["contracts"]} if stored else set()
+        if fetch and not contracts <= have:
+            wanted = contracts | have
+            rows = option_history.fetch_day(ticker, day, wanted, keys)
+            stored = {"contracts": sorted([s, k] for s, k in wanted), "bars": rows}
+            temp = path.with_suffix(".part")
+            temp.write_text(json.dumps(stored), encoding="utf-8")
+            temp.replace(path)
+        if stored:
+            day_bars = defaultdict(dict)
+            for side, strike, minute, vwap, _ in stored["bars"]:
+                day_bars[(side, float(strike))][int(minute)] = vwap
+            bars[(ticker, day)] = dict(day_bars)
+    return bars
+
+
+def cmd_fillgap(config: dict, since: str, fetch: bool, report: str | None) -> None:
+    """The lab's paper fills against real option trades (analytics.fill_gap)."""
+    db, cache = _paths(config)
+    until = date.today() - timedelta(days=1)    # the free plan serves up to yesterday
+    with _connect_ro(db) as con:
+        rows, fills = _fill_gap_inputs(con, date.fromisoformat(since), until)
+    needs = fill_gap.contracts_needed(rows, fills)
+    keys = history.load_keys(Path(db).parent) if fetch else None
+    print(f"{len(rows)} quote rows and {len(fills)} closed 0DTE lab fills since {since}; "
+          f"real bars for {len(needs)} ticker-days" + (" (fetching what's missing)" if fetch else ""))
+    bars = _fill_gap_bars(cache, needs, keys, fetch)
+    qg = fill_gap.quote_gaps(rows, bars)
+    fg, missing = fill_gap.fill_gaps(fills, bars)
+    text = "\n".join(fill_gap.report_lines(qg, fg, missing))
+    print(text)
+    if report:
+        Path(report).write_text(text + "\n", encoding="utf-8")
+        print(f"\nWrote {report}")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -1155,6 +1230,10 @@ def main() -> None:
     pre.add_argument("--report", default=None, help="also write the tables to this file")
     shares = sub.add_parser("shares", help="the morning signals on the share itself")
     shares.add_argument("--report", default=None, help="also write the tables to this file")
+    fillgap = sub.add_parser("fillgap", help="the lab's fills vs real option trades")
+    fillgap.add_argument("--since", default=FILL_GAP_SINCE, help="first session (YYYY-MM-DD)")
+    fillgap.add_argument("--no-fetch", action="store_true", help="use the cached real bars only")
+    fillgap.add_argument("--report", default=None, help="also write the tables to this file")
     labstats = sub.add_parser("labstats", help="what moved the lab's trades")
     labstats.add_argument("--since", default=None, help="first entry date (default: honest-fill cutover)")
     args = parser.parse_args()
@@ -1177,6 +1256,8 @@ def main() -> None:
         cmd_premarket(config, args.report)
     elif args.command == "shares":
         cmd_shares(config, args.report)
+    elif args.command == "fillgap":
+        cmd_fillgap(config, args.since, not args.no_fetch, args.report)
     elif args.command == "labstats":
         cmd_labstats(config, args.since)
     elif args.command == "oos":

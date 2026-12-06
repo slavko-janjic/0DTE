@@ -606,12 +606,18 @@ premium.**
    Across 232 lab trades since 2026-10-20, the lab paid a median 4.2% above the
    real traded price at entry and sold about 2.3 points below it at exit (the
    cross-check table: same direction, correlation 0.5-0.9, the lab always
-   worse). Cause: the 15-minute delay correction (`correct_quote_delay`, PR #27)
-   reprices Yahoo's old quote with its OWN implied volatility. Right after the
-   open, volatility is still falling, so a 10:01 entry is priced at 09:46's
-   richer volatility. The lab therefore understates every strategy by roughly
-   the same amount: comparisons against the coin are still fair, absolute P&L
-   is too pessimistic.
+   worse). The lab therefore understates every strategy by roughly the same
+   amount: comparisons against the coin are still fair, absolute P&L is too
+   pessimistic. **Measured in full later the same day**
+   (`docs/superpowers/specs/2026-12-06-fill-gap-design.md`, `research.py
+   fillgap`): across 1,001 lab trades, the mean gap is -6.35 points a trade
+   (90% CI over days -9.3 to -3.8). The delay correction does carry the old
+   quote's falling implied volatility forward (the corrected mid is +2.9% too
+   rich before noon, and -16% to -34% too cheap after 15:30). But that error
+   hits entry and exit alike, so it cancels in a trade's return. A pre-registered
+   time-of-day IV fix removed the level error yet left the trade gap at -6.0.
+   The gap comes from false stops: the lab's held prices swing more than real
+   ones, so its -35% stop fires on trades that really lost 10-30%.
 
 ## Simulator check
 

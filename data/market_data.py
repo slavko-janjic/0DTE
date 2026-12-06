@@ -264,6 +264,20 @@ def get_spot_minutes_ago(ticker: str, minutes: int) -> float | None:
     return close if close > 0 else None
 
 
+def delay_shift(mid: float, spot_then: float, spot_now: float, strike: float,
+                years_then: float, years_now: float, option_type: str) -> float:
+    """How far correct_quote_delay moves one contract's quotes: the mid's
+    implied vol at the old share price and time, repriced at the current ones,
+    minus the mid. The change in intrinsic value where the mid can't be
+    inverted. Pure, so research can replay the lab's exact correction
+    (analytics.fill_gap)."""
+    sigma = implied_vol(mid, spot_then, strike, years_then, option_type)
+    if sigma is not None:
+        return bs_price(spot_now, strike, sigma, years_now, option_type) - mid
+    return (bs_price(spot_now, strike, 0.0, 0.0, option_type)
+            - bs_price(spot_then, strike, 0.0, 0.0, option_type))
+
+
 def correct_quote_delay(snapshot: OptionChainSnapshot, spot_at_quote: float | None,
                         delay_minutes: int = QUOTE_DELAY_MINUTES) -> OptionChainSnapshot:
     """Reprices a delayed chain to the current share price.
@@ -299,12 +313,8 @@ def correct_quote_delay(snapshot: OptionChainSnapshot, spot_at_quote: float | No
             mid = _mid(row) or _quote(row, "lastPrice")
             if mid is None:
                 continue
-            sigma = implied_vol(mid, spot_at_quote, strike, years_then, option_type)
-            if sigma is not None:
-                shift = bs_price(spot_now, strike, sigma, years_now, option_type) - mid
-            else:
-                shift = (bs_price(spot_now, strike, 0.0, 0.0, option_type)
-                         - bs_price(spot_at_quote, strike, 0.0, 0.0, option_type))
+            shift = delay_shift(mid, spot_at_quote, spot_now, strike,
+                                years_then, years_now, option_type)
             for field in _QUOTE_FIELDS:
                 value = _quote(row, field)
                 if value is not None:
