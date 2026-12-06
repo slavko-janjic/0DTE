@@ -74,19 +74,29 @@ def premarket_hours(ts: datetime) -> bool:
     return 4 * 60 <= minutes < 9 * 60 + 30
 
 
+def raw_dir(cache: Path) -> Path:
+    """Unadjusted (as-traded) regular-hours bars, same layout: the real-price
+    replay picks option strikes from these."""
+    return Path(cache) / "raw"
+
+
 def premarket_dir(cache: Path) -> Path:
     return Path(cache) / "premarket"
 
 
 def fetch_bars(symbol: str, start: datetime, end: datetime, keys: tuple[str, str],
-               http=requests, timeout: float = 60.0, keep=_regular_hours) -> list[tuple]:
+               http=requests, timeout: float = 60.0, keep=_regular_hours,
+               adjustment: str = "all") -> list[tuple]:
     """All 1-minute bars in [start, end), following next_page_token, kept to
     regular hours (or whatever `keep` accepts). Rows: (utc datetime, open,
     high, low, close, volume).
+    djustment is Alpaca's: "all" (split- and dividend-adjusted, what the
+    research uses) or "raw" (the prices that actually traded - needed wherever
+    a price picks a listed option strike).
     Raises on any HTTP error - a partial year must not be cached."""
     headers = {"APCA-API-KEY-ID": keys[0], "APCA-API-SECRET-KEY": keys[1]}
     params = {"timeframe": "1Min", "start": start.isoformat(), "end": end.isoformat(),
-              "limit": 10000, "adjustment": "all", "feed": "sip"}
+              "limit": 10000, "adjustment": adjustment, "feed": "sip"}
     rows = []
     while True:
         response = http.get(ALPACA_BARS_URL.format(symbol=symbol), headers=headers,
@@ -129,7 +139,7 @@ def read_year(path: Path) -> list[tuple]:
 
 def update_cache(cache: Path, symbol: str, keys: tuple[str, str], today: date,
                  first_year: int = FIRST_YEAR, http=requests, log=print,
-                 keep=_regular_hours) -> list[int]:
+                 keep=_regular_hours, adjustment: str = "all") -> list[int]:
     """Fetches every missing year, and the current year to date. Returns the
     years written."""
     written = []
@@ -140,7 +150,7 @@ def update_cache(cache: Path, symbol: str, keys: tuple[str, str], today: date,
         start = datetime(year, 1, 1, tzinfo=timezone.utc)
         end = (datetime(year + 1, 1, 1, tzinfo=timezone.utc) if year < today.year
                else datetime(today.year, today.month, today.day, tzinfo=timezone.utc))
-        rows = fetch_bars(symbol, start, end, keys, http=http, keep=keep)
+        rows = fetch_bars(symbol, start, end, keys, http=http, keep=keep, adjustment=adjustment)
         write_year(path, rows)
         written.append(year)
         log(f"  {symbol} {year}: {len(rows):,} bars")

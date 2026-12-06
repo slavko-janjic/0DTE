@@ -49,6 +49,18 @@ def test_fetch_follows_pages_and_keeps_regular_hours():
     assert http.calls[0]["feed"] == "sip" and http.calls[0]["adjustment"] == "all"
 
 
+def test_raw_prices_can_be_requested_for_strike_picking(tmp_path):
+    # the adjusted series sits up to ~$15 below SPY's traded price in 2024
+    # (dividends), which picks the wrong option strikes
+    page = FakeResponse({"bars": [_bar("2024-03-11T13:30:00Z")], "next_page_token": None})
+    http = FakeHttp([page])
+    history.update_cache(history.raw_dir(tmp_path), "SPY", ("k", "s"), date(2024, 6, 1),
+                         first_year=2024, http=http, log=lambda *_: None, adjustment="raw")
+    assert http.calls[0]["adjustment"] == "raw"
+    assert history.load_bars(history.raw_dir(tmp_path), "SPY")
+    assert not history.load_bars(tmp_path, "SPY")             # kept apart from the adjusted cache
+
+
 def test_a_failed_page_leaves_no_partial_year(tmp_path):
     http = FakeHttp([FakeResponse({"bars": [_bar("2024-03-11T13:30:00Z")],
                                    "next_page_token": "x"}),

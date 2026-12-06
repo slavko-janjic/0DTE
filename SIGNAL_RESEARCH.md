@@ -539,3 +539,196 @@ Descriptive: each agent rule, net per trade (% of premium), all 2016-2026 and si
 | Confirmed morning | 2872 | 21% | -2.4% | -1.8% | -4.8% | +2.5% | +2.7% | +1.5% | +2927 pts (-384 since 2022) |
 | Coin flip | 5370 | 22% | -5.9% | -5.2% | -8.2% | -1.3% | -0.9% | -3.1% | +9753 pts (+1535 since 2022) |
 | Always call | 5370 | 22% | -5.6% | -4.7% | -8.8% | -1.3% | -0.3% | -5.3% | +10450 pts (+2657 since 2022) |
+
+---
+
+# Real-price replay - 2026-12-06
+
+The first test on **real option prices** instead of the Black-Scholes label: every
+SPY/QQQ 0DTE trade priced from Alpaca's minute bars (the VWAP of real trades),
+plus half the measured bid-ask spread on every leg and $2.10 of fees per leg.
+710 sessions, 2024-02-01 to 2026-12-04. Twelve tests pre-registered in
+`docs/superpowers/specs/2026-12-06-real-price-replay-design.md`, committed before
+any option price was fetched (noise floor t = 2.23). Tool: `python research.py
+realprice` (`analytics/option_replay.py`, `data/option_history.py`).
+
+## Verdict
+
+**Nothing passes. Every strategy loses money after real costs, including selling
+premium.**
+
+- **Direction (5 tests): the morning signals beat the coin by about the simulated
+  amount, but not by enough to cover costs.** Excess over the coin is +2.3% to
+  +3.3% a trade on the three 10:30 signals, positive in 2024 and 2025 and fading
+  in 2026. The best t is 2.04 (`orb15`@10:30), below the 2.23 floor. Net per
+  trade is -0.4% (`orb15`@10:30), -0.7% (`confirmed`), -1.1% (`trail30`, the
+  only INCONCLUSIVE: positive excess in every year, t 1.72). The 10:00 signals
+  FAIL outright. The coin-flip trade itself loses -3.4% a trade (t -5.8), and the
+  edge doesn't make that up.
+- **Exits (3 tests): today's exits are as good as anything tested.** Holding to
+  15:30 or getting out at 11:30 makes no measurable difference. **Dropping the
+  stops (target only) is reliably WORSE: -6.9% a trade, t -4.06, worse in every
+  year.** The stops and the trailing stop earn their keep.
+- **Selling (4 tests): no premium to collect at 10:30 at retail costs.** Iron
+  butterfly -2.2% of maximum risk a trade (held) and -2.3% (managed), iron condor
+  -4.3% (t -3.18, negative every year), credit spread in the trail30 direction
+  -1.0%. Even before spreads (h = 0) they are slightly negative, so the fees
+  (2.9-3.8% of maximum risk for four legs) are what sink them. Worst days lose
+  more than the whole maximum risk once spread and fees are added (-156%), and
+  the deepest drawdowns are $9-13k at one lot per ticker.
+- **Robustness:** at three times the measured spreads every result gets worse by
+  1-4 points; at zero spread the best direction test is +0.1%. Nothing is close
+  enough to the line that the spread estimate decides it.
+
+## What it means
+
+- The morning effect is **real in direction and too small to harvest** with a
+  bought 0DTE option at retail costs: about 2-3% of premium a trade against
+  about 3.4% of costs and decay for the coin flip. This is the outcome the plan
+  wrote down in advance for "everything fails".
+- **The autopilot switch stays off.** `autopilot_promotion` can still read as met
+  on the live sample, but this replay says the candidate loses money on real
+  prices over 710 days.
+- **No selling agent.** The case for one rested on the variance premium; at
+  10:30-15:30 with four legs of fees it isn't there.
+
+## Two data findings
+
+1. **The research share-bar cache is dividend-adjusted** (Alpaca
+   `adjustment: all`): in 2024 SPY sits about $15 below the price that traded
+   (QQQ about $6). The first run picked option strikes from it, so SPY 2024 came
+   out "unusable" on 219 of 231 days. That run was discarded. Strikes now come
+   from raw bars (`history/raw/`); signals stay on the adjusted series, as in
+   all earlier research. Nothing in the tests or rules changed. Earlier
+   simulated results are unaffected: the Black-Scholes label is consistent
+   with whatever series it is given.
+2. **The lab's own fills run about 6-7 points a trade worse than real trades.**
+   Across 232 lab trades since 2026-10-20, the lab paid a median 4.2% above the
+   real traded price at entry and sold about 2.3 points below it at exit (the
+   cross-check table: same direction, correlation 0.5-0.9, the lab always
+   worse). Cause: the 15-minute delay correction (`correct_quote_delay`, PR #27)
+   reprices Yahoo's old quote with its OWN implied volatility. Right after the
+   open, volatility is still falling, so a 10:01 entry is priced at 09:46's
+   richer volatility. The lab therefore understates every strategy by roughly
+   the same amount: comparisons against the coin are still fair, absolute P&L
+   is too pessimistic.
+
+## Simulator check
+
+The Black-Scholes label tracks real trades well (correlation 0.76-0.80, exit
+class agrees 77-80%) but is 1-3 points a trade too kind (trail30 side: +0.3%
+simulated vs -1.1% real). The 2016-2026 excess-over-coin results stand. Their
+absolute levels should be read about 1.5 points lower.
+
+## Full tables
+Window: 2024-02-01 .. 2026-12-04. Half-spreads h ($): {"SPY": {"1000": 0.005, "1030": 0.005, "exit": 0.005}, "QQQ": {"1000": 0.01, "1030": 0.01, "exit": 0.005}}. Fees $2.10 a leg, round trip.
+
+Coverage (unusable / complete sessions):
+
+| Ticker | Year | Unusable | Sessions | Kept |
+|---|---|---|---|---|
+| QQQ | 2024 | 3 | 231 | yes |
+| QQQ | 2025 | 1 | 250 | yes |
+| QQQ | 2026 | 3 | 233 | yes |
+| SPY | 2024 | 3 | 231 | yes |
+| SPY | 2025 | 0 | 250 | yes |
+| SPY | 2026 | 1 | 233 | yes |
+
+Days with at least one usable ticker: 710 (the plan needs 400).
+
+### A. Direction on real prices (5 tests, noise floor t = 2.23)
+
+| Test | Days | Excess/trade | t | 2024 | 2025 | 2026 | Net/trade | Net at 3h | Net at h=0 | Win % | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| gap_behaviour@10:00 | 405 | -0.0% | -0.01 | +7.6 (129) | -1.1 (132) | -5.9 (144) | -2.6% | -4.8% | -2.7% | 43 | **FAIL** |
+| orb15@10:00 | 440 | +2.3% | +1.23 | +9.5 (133) | +0.6 (161) | -2.5 (146) | -1.4% | -3.7% | -1.0% | 45 | **FAIL** |
+| trail30@10:30 | 710 | +2.3% | +1.72 | +3.6 (228) | +2.9 (250) | +0.4 (232) | -1.1% | -2.4% | -0.6% | 44 | **INCONCLUSIVE** |
+| orb15@10:30 | 547 | +3.3% | +2.04 | +5.8 (179) | +5.7 (186) | -1.5 (182) | -0.4% | -1.7% | +0.1% | 45 | **FAIL** |
+| confirmed@10:30 | 475 | +3.1% | +1.75 | +5.1 (159) | +5.0 (164) | -1.2 (152) | -0.7% | -2.0% | -0.3% | 45 | **FAIL** |
+
+### B. Exits on trail30@10:30, each vs today's exits (3 tests, floor t = 2.23)
+
+| Exit set | Days | Net difference/trade | t | 2024 | 2025 | 2026 | Verdict |
+|---|---|---|---|---|---|---|---|
+| E1 hold to 15:30 | 703 | -3.0% | -0.66 | -4.9 (225) | +1.1 (247) | -5.3 (231) | **NO DIFFERENCE SHOWN** |
+| E2 out at 11:30 | 703 | -0.3% | -0.68 | -0.5 (225) | -1.7 (247) | +1.3 (231) | **NO DIFFERENCE SHOWN** |
+| E3 target only | 703 | -6.9% | -4.06 | -6.4 (225) | -7.1 (247) | -7.2 (231) | **WORSE** |
+
+Descriptive: the coin-flip trade at 10:30 under each exit set (net per trade):
+
+| Exit set | Days | Net/trade | t |
+|---|---|---|---|
+| E0 today | 710 | -3.4% | -5.81 |
+| E1 hold to 15:30 | 703 | -5.5% | -2.04 |
+| E2 out at 11:30 | 710 | -3.3% | -6.73 |
+| E3 target only | 703 | -9.5% | -9.07 |
+
+### C. Selling premium at 10:30 (4 tests, floor t = 2.23); return on maximum risk
+
+| Test | Days | Net/trade | t | 2024 | 2025 | 2026 | Net at 3h | Net at h=0 | Win % | Worst day | Worst 5% | $ / day (1 lot each) | Deepest drawdown $ | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| C1 iron butterfly, held | 698 | -2.2% | -1.30 | -0.0 (223) | -5.0 (246) | -1.3 (229) | -5.4% | -0.4% | 57 | -156.3% | -105.6% | -8.68 | -9,318 | **FAIL** |
+| C2 iron butterfly, managed | 707 | -2.3% | -1.33 | -0.9 (227) | -3.8 (250) | -2.0 (230) | -5.8% | -0.6% | 57 | -156.3% | -102.2% | -14.33 | -12,675 | **FAIL** |
+| C3 iron condor, held | 697 | -4.3% | -3.18 | -3.7 (224) | -5.8 (245) | -3.2 (228) | -8.3% | -2.0% | 64 | -177.8% | -101.2% | -13.93 | -10,649 | **FAIL** |
+| C4 credit spread with trail30, held | 702 | -1.0% | -0.75 | +1.4 (224) | -2.7 (247) | -1.5 (231) | -2.1% | -0.4% | 64 | -111.8% | -95.9% | -8.03 | -13,048 | **FAIL** |
+| C4 coin flip (both sides averaged) | 698 | -0.6% | -1.10 | -0.0 (223) | -1.3 (246) | -0.4 (229) | -1.7% | -0.0% | 57 | -43.2% | -32.9% | -4.34 | -4,659 | **descriptive** |
+
+### Descriptive
+
+Controls (today's exits, net per trade):
+
+| Trade | Days | Net/trade | t |
+|---|---|---|---|
+| always call 10:00 | 710 | -4.2% | -2.78 |
+| always put 10:00 | 710 | -1.8% | -1.17 |
+| coin flip 10:00 | 710 | -3.0% | -5.38 |
+| always call 10:30 | 710 | -3.1% | -2.07 |
+| always put 10:30 | 710 | -3.6% | -2.27 |
+| coin flip 10:30 | 710 | -3.4% | -5.81 |
+
+Costs per trade (spread = net at h=0 minus net at h; fees as % of premium or risk):
+
+| Trade | Spread cost | Fees |
+|---|---|---|
+| ATM single 10:00 | 0.2% | 1.4% |
+| ATM single 10:30 | 0.7% | 1.6% |
+| C1 iron butterfly, held | 1.8% | 2.9% |
+| C2 iron butterfly, managed | 1.6% | 2.9% |
+| C3 iron condor, held | 2.3% | 3.8% |
+
+Per ticker (net per trade, today's exits; days):
+
+| Test | SPY | QQQ |
+|---|---|---|
+| gap_behaviour@10:00 | -4.4% (362) | +0.3% (345) |
+| orb15@10:00 | -1.7% (352) | -0.2% (353) |
+| trail30@10:30 | +0.4% (708) | -2.6% (704) |
+| orb15@10:30 | -0.6% (459) | -0.9% (456) |
+| confirmed@10:30 | -0.5% (402) | -1.2% (390) |
+| C1 iron butterfly, held | -2.2% (659) | -1.7% (676) |
+| C2 iron butterfly, managed | -3.8% (679) | -0.3% (687) |
+| C3 iron condor, held | -3.4% (655) | -3.7% (672) |
+| C4 credit spread with trail30, held | -1.4% (686) | -0.6% (691) |
+
+Simulator check (the Black-Scholes label vs real prices, same ticker-days):
+
+| Trade (10:30, E0) | Ticker-days | Simulated mean | Real mean | Correlation | Exit class agrees |
+|---|---|---|---|---|---|
+| call | 1417 | +0.2% | -3.0% | +0.76 | 77% |
+| put | 1417 | -2.6% | -3.6% | +0.79 | 80% |
+| trail30 side | 1412 | +0.3% | -1.1% | +0.80 | 79% |
+
+Lab cross-check (the lab's honest-fill trades vs the replay, same ticker, day, side):
+
+| Lab strategy | Trades matched | Lab mean | Replay mean | Correlation |
+|---|---|---|---|---|
+| morning_confirmed_1030 | 27 | -8.8% | +7.0% | +0.51 |
+| morning_gap | 38 | -22.5% | -16.7% | +0.92 |
+| morning_orb | 33 | -8.2% | -2.7% | +0.94 |
+| morning_orb_1030 | 36 | -5.7% | +5.1% | +0.60 |
+| morning_trail_1030 | 64 | -0.8% | +2.7% | +0.73 |
+| null_call | 66 | -21.4% | -8.6% | +0.69 |
+| null_coin | 66 | -12.9% | -8.0% | +0.87 |
+| null_put | 66 | +0.2% | +8.6% | +0.81 |
+
+Days after 2026-12-04: none in this run (the window ends there; later days will be reported separately as 'since the plan').
