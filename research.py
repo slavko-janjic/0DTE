@@ -10,6 +10,9 @@
     python research.py shares [--report PATH]    # the morning signals on the share itself, no option
     python research.py fetch --premarket         # download / update the 04:00-09:30 bars
     python research.py premarket [--report PATH] # does the premarket say anything the open doesn't?
+    python research.py fetch --options           # real 0DTE option minute bars (Alpaca, Feb 2024 on)
+    python research.py calibrate-options         # half-spreads for the real-price replay
+    python research.py realprice [--report PATH] # the 12 pre-registered real-price tests
 
 Spec: docs/superpowers/specs/2026-10-19-signal-research-lab-design.md.
 Reads the live database read-only. `fetch` and `calibrate` write only to the
@@ -24,10 +27,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from analytics import intraday_lab, option_sim, premarket_lab, session_lab, share_lab
+from analytics import intraday_lab, option_replay, option_sim, premarket_lab, session_lab, share_lab
 from paper_trading.costs import round_trip_fees
 from config import database_path, load_settings
-from data import history
+from data import history, option_history
+from signals import morning
 
 TICKERS = ("SPY", "QQQ")
 ET = ZoneInfo("America/New_York")
@@ -785,6 +789,347 @@ def cmd_premarket(config: dict, report: str | None) -> None:
         print(f"\nWrote {report}")
 
 
+# --- real-price replay (docs/superpowers/specs/2026-12-06-real-price-replay-design.md) ---
+
+OPTIONS_FROM = date(2024, 2, 1)         # Alpaca's option history starts in February 2024
+SPREADS_FILE = "spreads.json"
+SPREAD_BUCKETS = {"1000": (30, 35), "1030": (60, 65), "exit": (355, 362)}   # minutes since open
+SPREADS_SINCE = "2026-10-20"
+LAB_MINUTES = {"morning_gap": 30, "morning_orb": 30, "null_call": 30, "null_put": 30,
+               "null_coin": 30, "morning_trail_1030": 60, "morning_orb_1030": 60,
+               "morning_confirmed_1030": 60}
+
+
+def _replay_sessions(cache: Path) -> tuple[dict, dict]:
+    """({ticker: {day: (session, spot at 10:00, spot at 10:30)}} for complete
+    sessions in the replay window, {ticker: full adjusted session list}).
+    Spots and the window's sessions come from the RAW (as-traded) bars: a
+    strike must be picked from the price that traded, and the adjusted series
+    sits up to ~$15 below it in 2024 (dividends). Signals keep using the
+    adjusted series, exactly as the research did."""
+    out, full = {}, {}
+    for ticker in TICKERS:
+        rows = history.load_bars(cache, ticker)
+        raw = history.load_bars(history.raw_dir(cache), ticker)
+        if not rows or not raw:
+            raise SystemExit(f"No {ticker} bars - run: python research.py fetch --options")
+        full[ticker] = session_lab.sessions_from_bars(rows)
+        out[ticker] = {}
+        for s in session_lab.sessions_from_bars(raw):
+            if not (OPTIONS_FROM <= s.day <= option_replay.END) or not s.complete():
+                continue
+            path = s.path()
+            s1000, s1030 = option_sim.spot_at(path, 30), option_sim.spot_at(path, 60)
+            if s1000 and s1030:
+                out[ticker][s.day] = (s, s1000, s1030)
+    return out, full
+
+
+def cmd_fetch_options(config: dict) -> None:
+    db, cache = _paths(config)
+    keys = history.load_keys(Path(db).parent)
+    print(f"Updating raw (unadjusted) share bars into {history.raw_dir(cache)}")
+    for ticker in TICKERS:
+        history.update_cache(history.raw_dir(cache), ticker, keys, date.today() - timedelta(days=1),
+                             first_year=OPTIONS_FROM.year, adjustment="raw")
+    days, _ = _replay_sessions(cache)
+    target = option_history.options_dir(cache)
+    print(f"Fetching 0DTE option minute bars into {target}")
+    for ticker in TICKERS:
+        needs = {d: option_replay.contracts_needed(s1000, s1030)
+                 for d, (_, s1000, s1030) in days[ticker].items()}
+        n = option_history.update_cache(cache, ticker, needs, keys)
+        print(f"  {ticker}: {n} new days ({len(needs)} sessions in the window)")
+
+
+def cmd_calibrate_options(config: dict) -> None:
+    """Half the median ATM bid-ask spread per ticker and time bucket, from the
+    app's own quote log since the honest-fill cutover. Written beside the cache."""
+    db, cache = _paths(config)
+    con = _connect_ro(db)
+    result = {"since": SPREADS_SINCE, "created": date.today().isoformat(), "h": {}, "samples": {}}
+    for ticker in TICKERS:
+        result["h"][ticker], result["samples"][ticker] = {}, {}
+        for bucket, (lo, hi) in SPREAD_BUCKETS.items():
+            spreads = [r["ask"] - r["bid"] for r in con.execute(
+                "SELECT bid, ask FROM quote_snapshots WHERE ticker=? AND bid > 0 AND ask >= bid "
+                "AND minutes_since_open BETWEEN ? AND ? AND timestamp >= ?",
+                (ticker, lo, hi, SPREADS_SINCE))]
+            if not spreads:
+                raise SystemExit(f"No {ticker} quotes in the {bucket} bucket")
+            result["h"][ticker][bucket] = round(statistics.median(spreads), 4) / 2
+            result["samples"][ticker][bucket] = len(spreads)
+            print(f"  {ticker} {bucket}: median spread ${statistics.median(spreads):.3f} "
+                  f"over {len(spreads)} quotes -> h = ${result['h'][ticker][bucket]:.4f}")
+    target = option_history.options_dir(cache) / SPREADS_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(f"Saved {target}")
+
+
+def _replay_signals(full: dict, cache: Path) -> dict:
+    """{(ticker, day): {signal: score}} with the five pre-declared signals."""
+    vix = history.load_vix(cache)
+    at_1000 = session_lab.build_signals(full, {d: c for d, (_, c) in vix.items()})
+    at_1030 = intraday_lab.build_signals_at(full, 60)
+    out = {}
+    for key in set(at_1000) | set(at_1030):
+        a, b = at_1000.get(key, {}), at_1030.get(key, {})
+        trail, orb = b.get("trail30"), b.get("orb15")
+        out[key] = {"gap_behaviour": a.get("gap_behaviour"), "orb15": a.get("orb15"),
+                    "trail30": trail, "orb15_1030": orb,
+                    "confirmed": morning.confirmed_score(trail, orb)}
+    return out
+
+
+def _mean(values) -> float | None:
+    values = list(values)
+    return statistics.fmean(values) if values else None
+
+
+def _years(summary: dict) -> str:
+    return " | ".join(f"{_fmt(y['mean'])} ({y['days']})" for y in summary["years"].values())
+
+
+def _lab_crosscheck(config: dict, trades_by_key: dict) -> list[str]:
+    """The lab's honest-fill trades vs the replay's same ticker, day, minute and side."""
+    db, _ = _paths(config)
+    con = _connect_ro(db)
+    pairs = defaultdict(list)
+    names = ",".join(f"'{n}'" for n in LAB_MINUTES)
+    for row in con.execute(f"SELECT strategy, ticker, option_type, entry_time, pnl_pct FROM "
+                           f"shadow_positions WHERE status='closed' AND pnl_pct IS NOT NULL "
+                           f"AND strategy IN ({names}) AND entry_time >= ?",
+                           (config.get("lab_fills_honest_from", "2026-10-20"),)):
+        day, _ = _moment(row["entry_time"])
+        trade = trades_by_key.get((row["ticker"], day), {}).get(
+            ("atm", LAB_MINUTES[row["strategy"]], row["option_type"], "E0"))
+        if trade is not None:
+            pairs[row["strategy"]].append((row["pnl_pct"], trade.ret_pct))
+    lines = ["| Lab strategy | Trades matched | Lab mean | Replay mean | Correlation |",
+             "|---|---|---|---|---|"]
+    for name, rows in sorted(pairs.items()):
+        lab, rep = [a for a, _ in rows], [b for _, b in rows]
+        corr = statistics.correlation(lab, rep) if len(rows) > 2 else None
+        lines.append(f"| {name} | {len(rows)} | {_pct(_mean(lab))} | {_pct(_mean(rep))} | "
+                     f"{_fmt(corr, '+.2f')} |")
+    return lines
+
+
+def _simulator_check(config: dict, cache: Path, kept: dict, days: dict, signals: dict,
+                     trades_by_key: dict) -> list[str]:
+    """The Black-Scholes label at 10:30 (E0) vs the real replay, same ticker-days."""
+    calibration = _load_calibration(cache)
+    vix = history.load_vix(cache)
+    fees = round_trip_fees(1, config.get("costs"))
+    rows = defaultdict(list)
+    for ticker, good in kept.items():
+        k, half = calibration["k"][ticker], calibration["half_spread"][ticker]
+        for day in good:
+            if day not in vix:
+                continue
+            session = days[ticker][day][0]
+            label = session_lab.label_session(session, k * vix[day][0] / 100.0, option_replay.E0,
+                                              half_spread=half, decision_minute=60, fees=fees)
+            real = trades_by_key[(ticker, day)]
+            if label is None:
+                continue
+            trail = (signals.get((ticker, day)) or {}).get("trail30")
+            for side in ("call", "put"):
+                trade = real.get(("atm", 60, side, "E0"))
+                if trade is not None:
+                    rows[side].append((label[side], trade.ret_pct,
+                                       _exit_class(label[f"{side}_exit"]) == _exit_class(trade.exit_reason)))
+                    if trail and (side == "call") == (trail > 0):
+                        rows["trail30 side"].append(rows[side][-1])
+    lines = ["| Trade (10:30, E0) | Ticker-days | Simulated mean | Real mean | Correlation | "
+             "Exit class agrees |", "|---|---|---|---|---|---|"]
+    for name, r in rows.items():
+        sim, real = [a for a, _, _ in r], [b for _, b, _ in r]
+        lines.append(f"| {name} | {len(r)} | {_pct(_mean(sim))} | {_pct(_mean(real))} | "
+                     f"{statistics.correlation(sim, real):+.2f} | "
+                     f"{sum(1 for *_, ok in r if ok) / len(r):.0%} |")
+    return lines
+
+
+def cmd_realprice(config: dict, report: str | None) -> None:
+    _, cache = _paths(config)
+    spreads_path = option_history.options_dir(cache) / SPREADS_FILE
+    if not spreads_path.exists():
+        raise SystemExit("No spread calibration - run: python research.py calibrate-options")
+    h = json.loads(spreads_path.read_text(encoding="utf-8"))["h"]
+    fees = round_trip_fees(1, config.get("costs"))
+    days, full = _replay_sessions(cache)
+
+    # --- the coverage check: a hard stop before any result --------------------------------
+    legbars = {t: option_history.load_legbars(cache, t) for t in TICKERS}
+    with_bars = {t: {d for d, legs in legbars[t].items() if any(legs.values())} for t in TICKERS}
+    both = with_bars["SPY"] & with_bars["QQQ"]
+    if not both:
+        raise SystemExit("No day has option bars for both tickers - run: python research.py fetch --options")
+    start = min(both)
+    complete = {t: {d for d in days[t] if d >= start} for t in TICKERS}
+    good = {t: {d for d in complete[t]
+                if option_replay.usable(legbars[t].get(d, {}), days[t][d][1], days[t][d][2])}
+            for t in TICKERS}
+    cov = option_replay.coverage(good, complete)
+    lines = [f"Window: {start} .. {option_replay.END}. Half-spreads h ($): {json.dumps(h)}. "
+             f"Fees ${fees:.2f} a leg, round trip.", "",
+             "Coverage (unusable / complete sessions):", "",
+             "| Ticker | Year | Unusable | Sessions | Kept |", "|---|---|---|---|---|"]
+    for (ticker, year), (lost, total) in sorted(cov["lost"].items()):
+        lines.append(f"| {ticker} | {year} | {lost} | {total} | "
+                     f"{'no' if (ticker, year) in cov['dropped'] else 'yes'} |")
+    lines += ["", f"Days with at least one usable ticker: {cov['days']} "
+              f"(the plan needs {option_replay.MIN_DAYS})."]
+    if not cov["enough"]:
+        print("\n".join(lines + ["", "COVERAGE CHECK FAILED - no results computed (plan, section 1)."]))
+        return
+
+    # --- replay every kept ticker-day at h, 3h and 0 --------------------------------------
+    signals = _replay_signals(full, cache)
+    trades = {m: {} for m in option_replay.STRESS}
+    for ticker, kept_days in cov["kept"].items():
+        for day in sorted(kept_days):
+            _, s1000, s1030 = days[ticker][day]
+            scores = signals.get((ticker, day), {})
+            for mult in option_replay.STRESS:
+                trades[mult][(ticker, day)] = option_replay.replay_day(
+                    legbars[ticker][day], s1000, s1030, scores, h[ticker], fees, mult)
+
+    def rows_for(mult, fn):
+        out = defaultdict(dict)
+        for key, day_trades in trades[mult].items():
+            for test, value in fn(day_trades, signals.get(key, {})).items():
+                out[test][key] = value
+        return out
+
+    floor = option_replay.FLOOR
+    years = " | ".join(str(y) for y in option_replay.YEARS)
+
+    # --- A. direction ----------------------------------------------------------------------
+    direction = {m: rows_for(m, option_replay.direction_rows) for m in option_replay.STRESS}
+    lines += ["", f"## A. Direction on real prices (5 tests, noise floor t = {floor:.2f})", "",
+              f"| Test | Days | Excess/trade | t | {years} | Net/trade | Net at 3h | Net at h=0 | "
+              f"Win % | Verdict |", "|---|---|---|---|" + "---|" * len(option_replay.YEARS)
+              + "---|---|---|---|---|"]
+    for test, _, _ in option_replay.DIRECTION_TESTS:
+        base = direction[1].get(test, {})
+        if not base:
+            lines.append(f"| {test} | 0 | - | - | | | | | | no trades |")
+            continue
+        v = option_replay.direction_verdict(
+            option_replay.per_day({k: e for k, (_, e) in base.items()}),
+            option_replay.per_day({k: n for k, (n, _) in base.items()}))
+        stress = {m: option_replay.summarize(option_replay.per_day(
+            {k: n for k, (n, _) in direction[m].get(test, {}).items()}))["mean"] for m in (3, 0)}
+        robust = " (robust)" if v["verdict"] == "PASS" and (stress[3] or 0) > 0 else ""
+        wins = sum(1 for n, _ in base.values() if n > 0) / len(base) * 100
+        lines.append(f"| {test} | {v['excess']['days']} | {_pct(v['excess']['mean'])} | "
+                     f"{v['excess']['t']:+.2f} | {_years(v['excess'])} | {_pct(v['net']['mean'])} | "
+                     f"{_pct(stress[3])} | {_pct(stress[0])} | {wins:.0f} | **{v['verdict']}**{robust} |")
+
+    # --- B. exits --------------------------------------------------------------------------
+    exits = rows_for(1, option_replay.exit_rows)
+    lines += ["", f"## B. Exits on trail30@10:30, each vs today's exits (3 tests, floor t = {floor:.2f})",
+              "", f"| Exit set | Days | Net difference/trade | t | {years} | Verdict |",
+              "|---|---|---|---|" + "---|" * len(option_replay.YEARS) + "---|"]
+    for name in ("E1", "E2", "E3"):
+        v = option_replay.exit_verdict(option_replay.per_day(exits.get(name, {})))
+        lines.append(f"| {name} {option_replay.EXIT_NAMES[name]} | {v['diff']['days']} | "
+                     f"{_pct(v['diff']['mean'])} | {v['diff']['t']:+.2f} | {_years(v['diff'])} | "
+                     f"**{v['verdict']}** |")
+    lines += ["", "Descriptive: the coin-flip trade at 10:30 under each exit set (net per trade):", "",
+              "| Exit set | Days | Net/trade | t |", "|---|---|---|---|"]
+    for name in option_replay.EXIT_SETS:
+        s = option_replay.summarize(option_replay.per_day(exits.get(f"coin {name}", {})))
+        lines.append(f"| {name} {option_replay.EXIT_NAMES.get(name, 'today')} | {s['days']} | "
+                     f"{_pct(s['mean'])} | {s['t']:+.2f} |")
+
+    # --- C. selling --------------------------------------------------------------------------
+    lines += ["", f"## C. Selling premium at 10:30 (4 tests, floor t = {floor:.2f}); return on maximum risk",
+              "", f"| Test | Days | Net/trade | t | {years} | Net at 3h | Net at h=0 | Win % | "
+              f"Worst day | Worst 5% | $ / day (1 lot each) | Deepest drawdown $ | Verdict |",
+              "|---|---|---|---|" + "---|" * len(option_replay.YEARS) + "---|---|---|---|---|---|---|---|"]
+    sell_keys = [("sell", t) for t in option_replay.SELL_TESTS] + [("sell_coin",)]
+    for key in sell_keys:
+        def collect(mult):
+            out = {k: d[key] for k, d in trades[mult].items() if d.get(key) is not None}
+            return out
+        base = collect(1)
+        if not base:
+            continue
+        dollars = defaultdict(float)
+        for (_, day), t in base.items():
+            dollars[day] += t.pnl
+        v = option_replay.selling_verdict(option_replay.per_day({k: t.ret_pct for k, t in base.items()}),
+                                          dict(dollars))
+        stress = {m: option_replay.summarize(option_replay.per_day(
+            {k: t.ret_pct for k, t in collect(m).items()}))["mean"] for m in (3, 0)}
+        coin = key == ("sell_coin",)
+        verdict = "descriptive" if coin else v["verdict"]
+        robust = " (robust)" if verdict == "PASS" and (stress[3] or 0) > 0 else ""
+        wins = sum(1 for t in base.values() if t.ret_pct > 0) / len(base) * 100
+        name = "C4 coin flip (both sides averaged)" if coin else key[1]
+        lines.append(f"| {name} | {v['net']['days']} | {_pct(v['net']['mean'])} | {v['net']['t']:+.2f} | "
+                     f"{_years(v['net'])} | {_pct(stress[3])} | {_pct(stress[0])} | {wins:.0f} | "
+                     f"{_pct(v['worst_day'])} | {_pct(v['worst_5pct'])} | "
+                     f"{_fmt(v['dollars_per_day'], '+.2f')} | {v['max_drawdown']:,.0f} | "
+                     f"**{verdict}**{robust} |")
+
+    # --- descriptive -------------------------------------------------------------------------
+    lines += ["", "## Descriptive", "", "Controls (today's exits, net per trade):", "",
+              "| Trade | Days | Net/trade | t |", "|---|---|---|---|"]
+    for minute, clock in ((30, "10:00"), (60, "10:30")):
+        for label, sides in (("always call", ("call",)), ("always put", ("put",)),
+                             ("coin flip", ("call", "put"))):
+            rows = {}
+            for key, d in trades[1].items():
+                ts = [d.get(("atm", minute, s, "E0")) for s in sides]
+                if all(t is not None for t in ts):
+                    rows[key] = _mean(t.ret_pct for t in ts)
+            s = option_replay.summarize(option_replay.per_day(rows))
+            lines.append(f"| {label} {clock} | {s['days']} | {_pct(s['mean'])} | {s['t']:+.2f} |")
+
+    lines += ["", "Costs per trade (spread = net at h=0 minus net at h; fees as % of premium or risk):", "",
+              "| Trade | Spread cost | Fees |", "|---|---|---|"]
+    cost_keys = [("ATM single 10:00", ("atm", 30, "call", "E0")), ("ATM single 10:30", ("atm", 60, "call", "E0"))]
+    cost_keys += [(t, ("sell", t)) for t in option_replay.SELL_TESTS[:3]]
+    for label, key in cost_keys:
+        pairs = [(trades[0][k][key], trades[1][k][key]) for k in trades[1]
+                 if trades[1][k].get(key) is not None and trades[0][k].get(key) is not None]
+        if pairs:
+            lines.append(f"| {label} | {_mean(a.ret_pct - b.ret_pct for a, b in pairs):.1f}% | "
+                         f"{_mean(b.fees / (b.basis * 100) * 100 for _, b in pairs):.1f}% |")
+
+    lines += ["", "Per ticker (net per trade, today's exits; days):", "", "| Test | SPY | QQQ |", "|---|---|---|"]
+    for test, _, _ in option_replay.DIRECTION_TESTS:
+        cells = []
+        for ticker in TICKERS:
+            vals = [n for (t, _), (n, _) in direction[1].get(test, {}).items() if t == ticker]
+            cells.append(f"{_pct(_mean(vals))} ({len(vals)})")
+        lines.append(f"| {test} | " + " | ".join(cells) + " |")
+    for key in sell_keys[:4]:
+        cells = []
+        for ticker in TICKERS:
+            vals = [d[key].ret_pct for (t, _), d in trades[1].items() if t == ticker and d.get(key)]
+            cells.append(f"{_pct(_mean(vals))} ({len(vals)})")
+        lines.append(f"| {key[1]} | " + " | ".join(cells) + " |")
+
+    lines += ["", "Simulator check (the Black-Scholes label vs real prices, same ticker-days):", ""]
+    lines += _simulator_check(config, cache, cov["kept"], days, signals, trades[1])
+    lines += ["", "Lab cross-check (the lab's honest-fill trades vs the replay, same ticker, day, side):", ""]
+    lines += _lab_crosscheck(config, trades[1])
+    lines += ["", f"Days after {option_replay.END}: none in this run (the window ends there; later "
+              f"days will be reported separately as 'since the plan')."]
+
+    text = "\n".join(lines)
+    print(text)
+    if report:
+        Path(report).write_text(text + "\n", encoding="utf-8")
+        print(f"\nWrote {report}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -793,6 +1138,11 @@ def main() -> None:
     fetch = sub.add_parser("fetch")
     fetch.add_argument("--premarket", action="store_true",
                        help="the 04:00-09:30 bars, into history/premarket/")
+    fetch.add_argument("--options", action="store_true",
+                       help="0DTE option minute bars for the real-price replay")
+    sub.add_parser("calibrate-options", help="half-spreads for the real-price replay")
+    realprice = sub.add_parser("realprice", help="the pre-registered real-price replay")
+    realprice.add_argument("--report", default=None, help="also write the tables to this file")
     run = sub.add_parser("run")
     run.add_argument("--report", default=None, help="also write the tables to this file")
     intraday = sub.add_parser("intraday", help="later decision times + weekday/event slices")
@@ -813,8 +1163,14 @@ def main() -> None:
         cmd_calibrate(config)
     elif args.command == "validate-label":
         cmd_validate(config)
+    elif args.command == "fetch" and args.options:
+        cmd_fetch_options(config)
     elif args.command == "fetch":
         cmd_fetch(config, args.premarket)
+    elif args.command == "calibrate-options":
+        cmd_calibrate_options(config)
+    elif args.command == "realprice":
+        cmd_realprice(config, args.report)
     elif args.command == "intraday":
         cmd_intraday(config, args.report)
     elif args.command == "premarket":

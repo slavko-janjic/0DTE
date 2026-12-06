@@ -248,6 +248,11 @@ costs:
 # passes only ~5% of the time even if the edge is real (~2% if there is none).
 # Read it as a LOSS DETECTOR and a cost-measurement window, not as proof of a
 # profitable strategy; the real-quote replay is the test that can confirm one.
+#
+# RESULT 2026-12-06 (real-price replay, SIGNAL_RESEARCH.md): on real option
+# prices over 710 sessions the candidate beats the coin flip (+2.3%/trade,
+# t 1.72, INCONCLUSIVE) but loses -1.1% a trade net of costs. Read a "met"
+# here against that before switching anything.
 autopilot_promotion:
   candidate: morning_trail_1030   # the rule the autopilot would trade (the steadiest 2016-2026 pass)
   min_days: 40                    # days the morning family traded alongside the coin flip
