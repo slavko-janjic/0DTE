@@ -146,3 +146,93 @@ and cancels in a trade's return).
 
 A pass for C3 is a design recommendation only: running the lab 15 minutes behind
 is a worker change that needs the user's go-ahead.
+
+## Results (2026-12-06, after both pre-registrations were committed)
+
+Reproduce with `python research.py fillgap` (defaults to the test period from
+2026-10-20; real bars cached in `<data dir>/history/fill_gap/`). Fit period:
+20,402 quote rows on 70 ticker-days. Test period: 23,213 quote rows on 66
+ticker-days and 1,001 lab fills on 33 days, every one matched to a real bar.
+
+### Part 1 — diagnosis
+
+1. **The delay is exactly 15 minutes.** The raw Yahoo mid is a median 2.3-2.5%
+   from the real price 15 minutes earlier and 22-25% from the real price in its
+   own minute. Against lags of 11-19 minutes the error is lowest at 15 (2.3%;
+   14 and 16 give 5.7% and 4.3%).
+2. **The correction (C0) has a level bias that follows time of day** (test
+   period, median gap of the corrected mid): +5.9% at 09:45, +4.2% at 10:00,
+   +2.8% at 10:30, about +2% to 11:59, near 0 from 12:00 to 13:45, then
+   negative: -1.9% at 14:00, -4.9% at 15:00, **-15.7% at 15:30 and -33.6% at
+   15:45**. The fit period shows the same shape.
+3. **The IV drift explains the level.** The median 15-minute change in log IV
+   from the raw Yahoo series is -2% to -4% between 10:00 and 10:44, about -1.5%
+   to 11:59, near 0 at midday, then +2% to +6% from 14:00 and +16% at 15:30. That
+   is the opposite sign to the gap in each bucket, as expected. (Late in the day
+   the calendar-time Black-Scholes model takes off too much time decay over 15
+   minutes; real 0DTE prices decay more slowly into the close.)
+4. **Lab fills:** entry +3.7% above the real price, exit -2.6% below it, and
+   **mean trade gap -6.35 points of entry premium (90% CI over days -9.3 to
+   -3.8; 28 of 33 days negative)**. Calls -7.2 (mean), puts -5.6; ITM worse than
+   ATM. The gap does not shrink much with exit time; entries after 10:45 are too
+   few (33) to say.
+
+### Part 2 — C1 (IV drift by time of day) fails
+
+| Rule | C0 | C1 | Verdict |
+|---|---|---|---|
+| 1. Quote rows 09:45-11:59, median gap | +2.89% | +0.97% | pass (≤ 1.0 and ≤ half) |
+| 2. Lab fills, median trade gap | -6.53 | -5.99 | **fail** (needed ≤ 3.27) |
+| 3. No bucket from 12:00 worse by > 0.5 | | 13:30: 0.42 → 1.06 | **fail** |
+
+C1 fixes the level (12:00-16:00: -2.25% → -0.68%; C2, the benchmark fitted on
+real bars, gets -0.10%) but barely moves the trade gap: entries and exits are
+both too rich in the morning and the error cancels in a trade's return. C1 is
+not recommended.
+
+### Addendum A — the noise hypothesis also fails
+
+Simulated with error paths from other days, the noise produces no trade gap
+(N0: mean G_same +0.07, needed within 3 points of -6.35). **M fails.** C3 (the
+lagged lab) also fails its rule by 0.01 point (G_rule 0.64 against a limit of
+0.63). Since the simulated benchmark doesn't reproduce the real gap, that test
+says little either way.
+
+### What the gap is (exploratory, after both tests)
+
+- **False stops.** Trades that really lost only 10-30% at the lab's exit minute
+  (n = 251) carry a mean trade gap of -14.3: the lab paid +8.1% too much at
+  entry and valued the exit -11.0% too low, so its -35% stop fired on a trade
+  that hadn't reached it. Stop-loss exits overall: lab return -40%, real return
+  over the same minutes -31.5%. Lab high-water marks run +29% over entry against
+  +19% for real prices, so the lab's held prices swing more than real ones.
+- **It isn't independent noise.** On the ATM call quote rows, the corrected price
+  tracks the real 15-minute move one for one (slope 1.00, R² 0.90), and its error
+  is uncorrelated with the move (slope -0.01). Error paths from other days don't
+  reproduce the gap. So it comes from the held contracts themselves, whose raw
+  quotes the worker doesn't log (they are puts, ITM strikes, or strikes that have
+  drifted away from ATM). It can't be pinned down any further from stored data.
+- **No repricing model can make a 15-minute-old quote accurate.** Repricing the
+  REAL 15-minute-old price with exact share prices leaves errors of -8.6% / +8.5%
+  (10th/90th percentiles). The lab's own correction is only a little worse
+  (-10.9% / +11.2%). Raw quotes read at the time they reflect are within a median
+  2.3%.
+
+### Proposal (nothing live changes without the user's go-ahead)
+
+1. **Promotion:** while the lab runs on corrected Yahoo quotes, its absolute P&L
+   is about 6 points a trade too low (CI 4-9) for the morning stop/target
+   strategies. Judge "net P&L positive" with the real-price replay (PR #52) rather
+   than the lab's own P&L. Comparisons against the coin stay fair, because every
+   strategy carries the same gap.
+2. **Fixing the lab itself:** stop repricing. Run the lab's option side 15
+   minutes behind, on the raw quotes at the market time they reflect (C3): fill an
+   entry decided at t with the raw quote seen at t + 15, and evaluate exits in
+   market time. Before building it, validate it: log the raw quote of every held
+   shadow contract for a few weeks (a small worker change, in its own table), then
+   rerun this comparison on those contracts. Alternatively, try Alpaca's free
+   indicative option quotes live on a weekday. Sources disagree on whether they
+   are real-time; Alpaca staff describe them as real-time OPRA "randomized a bit".
+3. **Late-day valuations are badly low** (-16% at 15:30, -34% at 15:45). Anything
+   that exits at the 15:30 time cutoff or is valued then is understated. Watch
+   this for hold-to-cutoff strategies such as the Fed-day straddle.
