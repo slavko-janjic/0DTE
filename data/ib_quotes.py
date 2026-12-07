@@ -19,6 +19,10 @@ from typing import Iterable
 DATA_TYPES = {1: "live", 2: "frozen", 3: "delayed", 4: "delayed_frozen"}
 MARKET_DATA_TYPE = 3          # live where subscribed (OPRA), delayed otherwise
 CONNECT_TIMEOUT = 10
+# ib_async waits forever for a reply by default (RequestTimeout 0). One request
+# that never got an answer froze the feed for two hours on 2026-12-07. With a
+# timeout the ticker fails for that poll (logged) and the next poll retries.
+REQUEST_TIMEOUT = 60
 _SIDES = {"call": "C", "put": "P"}
 _SIDE_NAMES = {"C": "call", "P": "put"}
 
@@ -77,6 +81,7 @@ class IBQuoteSource:
 
     def __init__(self, ib, host: str, port: int, client_id: int):
         self.ib, self.host, self.port, self.client_id = ib, host, port, client_id
+        self.ib.RequestTimeout = REQUEST_TIMEOUT
         self._con_ids: dict[str, int] = {}
         self._chains: dict[tuple[str, date], tuple[list[str], list[float]]] = {}
 

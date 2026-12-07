@@ -68,6 +68,8 @@ class FakeTicker:
 
 
 class FakeIB:
+    RequestTimeout = 0                 # ib_async's default: wait forever
+
     def __init__(self, quotes=None, unqualified=(), connect_error=None):
         self.connect_kwargs, self.data_type, self.connected = None, None, False
         self.quotes, self.unqualified, self.connect_error = quotes or {}, set(unqualified), connect_error
@@ -115,6 +117,17 @@ def test_connect_is_read_only():
     assert ib.connect_kwargs["port"] == 4001 and ib.connect_kwargs["clientId"] == 31
     assert ib.data_type == 3
     assert source.is_connected()
+
+
+def test_requests_time_out():
+    # 2026-12-07: the feed's first poll after the open never returned (one
+    # request got no reply and RequestTimeout 0 waits forever), so it recorded
+    # nothing from 09:30 to 11:37 ET. A timeout turns that into one failed
+    # ticker in the log, and the next poll tries again.
+    ib = FakeIB()
+    iq.IBQuoteSource(ib, "127.0.0.1", 4001, 31)
+    assert ib.RequestTimeout == iq.REQUEST_TIMEOUT
+    assert 30 <= iq.REQUEST_TIMEOUT <= 120         # a TQQQ quote round took 14 s
 
 
 def test_chain_uses_the_smart_row_of_the_tickers_own_class():
