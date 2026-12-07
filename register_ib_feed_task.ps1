@@ -1,8 +1,13 @@
 # register_ib_feed_task.ps1
 #
 # Registers the 0DTE-IBFeed scheduled task: runs `python -u ib_feed.py` from the
-# project folder at logon and restarts it on failure (ib_feed.py,
+# project folder at logon (ib_feed.py,
 # docs/superpowers/specs/2026-12-06-ib-quote-feed-design.md).
+#
+# The logon trigger repeats every 10 minutes: RestartOnFailure only covers a
+# failed launch, not a process that exits with an error, so on 2026-12-06 a
+# crash left the feed down all night. With IgnoreNew a repeat does nothing
+# while the feed runs and starts it again if it has stopped.
 #
 # Unlike the other 0DTE tasks (reregister_tasks.ps1, S4U, elevated to register)
 # this one runs only while you are logged on (InteractiveToken). IB Gateway is a
@@ -32,7 +37,7 @@ $xml = @"
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <MultipleInstancesPolicy>StopExisting</MultipleInstancesPolicy>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <RestartOnFailure>
       <Count>5</Count>
       <Interval>PT1M</Interval>
@@ -43,6 +48,10 @@ $xml = @"
   <Triggers>
     <LogonTrigger>
       <UserId>$userId</UserId>
+      <Repetition>
+        <Interval>PT10M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
     </LogonTrigger>
   </Triggers>
   <Actions Context="Author">
