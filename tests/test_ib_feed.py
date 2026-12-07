@@ -144,6 +144,23 @@ def test_reconnects_after_drop():
     assert connector.ensure() is True and source.connects == 2
 
 
+def test_pause_survives_a_disconnect_during_the_wait():
+    # The gateway's daily restart drops the socket; ib_async re-raises that
+    # ConnectionError out of whatever ib.sleep() is running (2026-12-06 23:45:
+    # it killed the feed). The pause swallows it so the next cycle reconnects.
+    def sleep(seconds):
+        raise ConnectionError("Socket disconnect")
+    log = FakeLog()
+    ib_feed.pause(sleep, 60, log)
+    assert log.lines == [("info", "gateway dropped the connection during the wait")]
+
+
+def test_pause_waits_normally():
+    waited = []
+    ib_feed.pause(waited.append, 60, FakeLog())
+    assert waited == [60]
+
+
 def test_settings_block_defaults():
     block = load_settings()["ib_feed"]
     assert block == {"enabled": True, "host": "127.0.0.1", "port": 4001, "client_id": 31,

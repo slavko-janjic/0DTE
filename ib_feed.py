@@ -99,6 +99,17 @@ class Connector:
         return True
 
 
+def pause(sleep, seconds: float, log) -> None:
+    """Wait between cycles. When the gateway drops the socket (its daily restart,
+    a re-login), ib_async raises ConnectionError out of the running ib.sleep();
+    that is not a reason to die. The next cycle sees the dead connection and
+    the Connector reconnects."""
+    try:
+        sleep(seconds)
+    except ConnectionError:
+        log.info("gateway dropped the connection during the wait")
+
+
 def _setup_logging(log_dir: Path | None) -> None:
     handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
     if log_dir is not None:
@@ -161,7 +172,7 @@ def main() -> None:
         log.info("another IB feed is already running - exiting (%s)", exc)
         sys.exit(0)
     log.info("IB feed started (pid %d), gateway %s:%s", os.getpid(), settings["host"], settings["port"])
-    connector = Connector(source, log, sleep=ib.sleep)
+    connector = Connector(source, log, sleep=lambda seconds: pause(ib.sleep, seconds, log))
     while True:
         wait = IDLE_SECONDS
         try:
@@ -184,8 +195,12 @@ def main() -> None:
                                               _note(summary))
         except Exception:  # noqa: BLE001
             log.exception("IB feed cycle failed")
-        ib.sleep(wait)
+        pause(ib.sleep, wait, log)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        log.exception("IB feed stopped")   # into ib_feed.log, not only the task's stderr
+        raise
