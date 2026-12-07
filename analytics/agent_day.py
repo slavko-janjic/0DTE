@@ -12,11 +12,14 @@ from pathlib import Path
 
 from agents.runner import agent_mode
 from analytics.agent_review import ET, _day, _rows, _slots
+from broker.risk import leverage_of
+from storage import agent_ledger as ledger
 
 TRADE_DAYS = 14                          # how far back practice trades are listed
 MISSED_AFTER = timedelta(minutes=15)     # a wake-up can wait for another agent's to finish
 STUCK_AFTER = timedelta(minutes=15)      # the runner stops a wake-up at ten
 SUMMARY_CHARS = 110
+LEVERAGED_HOLD = timedelta(days=7)       # past this a daily-reset ETF drifts from its multiple
 BAD_TICKER = re.compile(r"\$?\S+: possibly delisted|.*Quote not found for symbol")   # the agent's typo, not ours
 LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ (INFO|WARNING|ERROR|CRITICAL) (.*)")
 
@@ -59,6 +62,25 @@ def _run_problem(r, now: datetime) -> str | None:
     return "looked nothing up" if r["lookups"] == 0 else None
 
 
+def _leverage_problems(path, name: str, day: date) -> list[str]:
+    """Leveraged ETFs reset daily, so over weeks they drift from their multiple
+    of the index: flag a plan to hold one past a week, and a holding that has."""
+    out = []
+    for e in _rows(path, "SELECT * FROM agent_journal WHERE agent = ? AND action IN ('open', 'add') "
+                         "AND hold_until IS NOT NULL ORDER BY id", (name,)):
+        if _day(e["at"]) != day or leverage_of(e["ticker"] or "") == 1:
+            continue
+        if date.fromisoformat(e["hold_until"][:10]) > day + LEVERAGED_HOLD:
+            out.append(f"{name}: plans to hold {e['ticker']} ({leverage_of(e['ticker']):g}x, resets daily) "
+                       f"until {e['hold_until'][:10]}")
+    for pos in ledger.open_positions(path, name):
+        since = _day(pos["opened_at"])
+        if pos["asset"] == "stock" and leverage_of(pos["symbol"]) != 1 and since < day - LEVERAGED_HOLD:
+            out.append(f"{name}: has held {pos['symbol']} ({leverage_of(pos['symbol']):g}x, resets daily) "
+                       f"since {since}")
+    return out
+
+
 def _agent(path, config: dict, cfg: dict, day: date, now: datetime, close: datetime, log) -> tuple[list, list]:
     name, problems = cfg["name"], []
     slots = _slots(config, cfg, day, day)
@@ -87,6 +109,7 @@ def _agent(path, config: dict, cfg: dict, day: date, now: datetime, close: datet
     used, cap = sum((r["tokens_in"] or 0) + (r["tokens_out"] or 0) for r in runs), cfg.get("max_tokens_per_day")
     if cap and used > cap:
         problems.append(f"{name}: token cap broken, {used:,} of {cap:,}")
+    problems += _leverage_problems(path, name, day)
     if now >= close:
         row = _rows(path, "SELECT * FROM agent_close WHERE agent = ? AND date = ?", (name, day.isoformat()))
         if not row:

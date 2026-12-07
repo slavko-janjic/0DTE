@@ -230,3 +230,33 @@ def test_the_command_changes_nothing_and_defaults_to_today(path, monkeypatch, ca
     assert cli.main(["--day"]) == 0
     assert datetime.now(agent_day.ET).date().isoformat() in capsys.readouterr().out
     assert dump() == before
+
+
+# --- leveraged ETFs decay when held for weeks (decided 2026-12-06: flag it) ---
+def plan(path, ticker, hold_until, at=AM):
+    rid = run(path, at)
+    jid = journal.add_entry(path, "momentum", rid, "open", "A thesis.", ticker=ticker, stop=1.0,
+                            hold_until=hold_until)
+    with storage.connect(path) as conn:
+        conn.execute("UPDATE agent_journal SET at = ? WHERE id = ?", (at, jid))
+
+
+def test_a_leveraged_etf_planned_for_weeks_is_flagged(path):
+    plan(path, "TQQQ", "2026-12-24"), run(path, PM), close(path)
+    assert "  ! momentum: plans to hold TQQQ (3x, resets daily) until 2026-12-24" in look(path)
+
+
+def test_a_short_leveraged_hold_or_a_plain_long_hold_is_not(path):
+    plan(path, "TQQQ", "2026-12-11"), plan(path, "MSFT", "2027-02-05", at=PM), close(path)
+    assert look(path).startswith("Monday 2026-12-07 (as of 16:30 ET): all good")
+
+
+def test_a_leveraged_etf_held_for_over_a_week_is_flagged(path):
+    run(path, AM), run(path, PM), close(path)
+    ledger.record_fill(path, agent="momentum", instrument="SQQQ", asset="stock", symbol="SQQQ",
+                       option_type=None, strike=None, expiration=None, multiplier=1, side="buy",
+                       qty=5, price=20.0, fees=0.0, venue="sim")
+    assert "all good" in look(path)                                   # opened today
+    with storage.connect(path) as conn:
+        conn.execute("UPDATE agent_positions SET opened_at = '2026-11-27T15:00:00+00:00'")
+    assert "  ! momentum: has held SQQQ (3x, resets daily) since 2026-11-27" in look(path)
