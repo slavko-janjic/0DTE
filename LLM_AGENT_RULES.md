@@ -188,3 +188,18 @@ Found while writing this, by reading the code:
 - 2026-12-01: the practice week starts over for all six, 2026-12-02 to 2026-12-08
   (owner's decision). The agents of 11-30 and 12-01 ran on the old setting, so
   their two days count for nothing, passes and failures alike.
+- 2026-12-08: Gate 1 for 2026-12-02 to 2026-12-08 (`agent_review.py --gate1`).
+  All six ran at least 90% of their wake-ups. Gamma broke its token cap
+  (222,299 on 12-07: one 113k wake-up started with about 91k left) and fails
+  condition 4. Hand checks: momentum's PG facts match market data (6-month high,
+  20- and 50-day averages, 20-day move); fundamentals buys 1 MSFT share, about 9%
+  of equity, under its 10-18% band, and its MSFT and GOOGL figures were not
+  checked against their sources; yolo set its CRM stop at 170.50 "below the crash
+  low of 171.87", a figure from a news report, while CRM traded near 167.9 at the
+  open that day, so the stop sat above the real low. Event looked nothing up on
+  five wake-ups, each with thinking above zero (it reused earlier lookups).
+  Owner's decision: momentum, contrarian, fundamentals, yolo and event pass and
+  start paper fills together on 2026-12-09. Their "vs SPY/VWCE" counts from that
+  day (`paper_from`). Gamma stays in practice: it gets a fix (the token cap ends
+  a wake-up instead of only refusing to start one) and a fresh five-day week from
+  the day the fix is live. Before the start: leverage-aware risk gate #58 merged.

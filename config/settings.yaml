@@ -807,7 +807,8 @@ llm_agents:
     about: "Buys strength on rising volume, cuts losers fast; shares and 2-6 week calls; holds days to weeks."
     persona: momentum.md
     avatar: { color: "#f59e0b", eyes: sharp, accessory: visor }   # the face on the Agents page
-    mode: dry_run
+    mode: live                     # paper fills from 2026-12-09 (Gate 1 passed, user OK 2026-12-08)
+    paper_from: "2026-12-09"       # "vs SPY/VWCE" counts from here
     model: claude-sonnet-5-5
     effort: xhigh
     control: spy
@@ -824,7 +825,7 @@ llm_agents:
     about: "Same-day QQQ/SPY options around gamma walls and the dealer regime; flat by the close."
     persona: gamma.md
     avatar: { color: "#ef4444", eyes: sharp, accessory: goggles }
-    mode: dry_run
+    mode: dry_run                  # Gate 1 FAILED (token cap 222k on 12-07): fix, then a fresh 5-day practice week
     model: claude-sonnet-5-5
     effort: xhigh
     control: coin
@@ -844,7 +845,8 @@ llm_agents:
     about: "Fades crowded Reddit hype and failing breakouts with long puts; defined risk only."
     persona: contrarian.md
     avatar: { color: "#8b5cf6", eyes: squint, accessory: brow }
-    mode: dry_run
+    mode: live                     # paper fills from 2026-12-09 (Gate 1 passed, user OK 2026-12-08)
+    paper_from: "2026-12-09"       # "vs SPY/VWCE" counts from here
     model: claude-sonnet-5-5
     effort: xhigh
     control: spy
@@ -862,7 +864,8 @@ llm_agents:
     about: "Quality businesses after pullbacks, from earnings, filings and insider buying; holds weeks to months."
     persona: fundamentals.md
     avatar: { color: "#10b981", eyes: round, accessory: glasses }
-    mode: dry_run
+    mode: live                     # paper fills from 2026-12-09 (Gate 1 passed, user OK 2026-12-08)
+    paper_from: "2026-12-09"       # "vs SPY/VWCE" counts from here
     model: claude-sonnet-5-5
     effort: xhigh
     control: spy
@@ -879,7 +882,8 @@ llm_agents:
     about: "Buys big names that crash on scary but temporary news; shares or 1-3 month calls; few, large bets; sells the bounce."
     persona: yolo.md
     avatar: { color: "#ec4899", eyes: round, accessory: shades }
-    mode: dry_run
+    mode: live                     # paper fills from 2026-12-09 (Gate 1 passed, user OK 2026-12-08)
+    paper_from: "2026-12-09"       # "vs SPY/VWCE" counts from here
     model: claude-sonnet-5-5
     effort: xhigh
     control: spy
@@ -901,7 +905,8 @@ llm_agents:
     about: "Earnings, Fed and macro releases: straddles when the move should beat what options price; out within a session."
     persona: event.md
     avatar: { color: "#3b82f6", eyes: round, accessory: headset }
-    mode: dry_run
+    mode: live                     # paper fills from 2026-12-09 (Gate 1 passed, user OK 2026-12-08)
+    paper_from: "2026-12-09"       # "vs SPY/VWCE" counts from here
     model: claude-sonnet-5-5
     effort: xhigh
     control: event
