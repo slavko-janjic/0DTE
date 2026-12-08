@@ -15,6 +15,11 @@ and never past those ceilings. Nothing an agent does at run time can set it.
 
 Closing (sell) is always allowed while the market is open, whatever the loss
 limits say - reducing risk should never be blocked.
+
+Leveraged ETFs count at their exposure: 5% of equity in TQQQ is 15% of equity
+in QQQ moves, so the position limit sees 15%. Inverse funds count the same as
+long ones. Options on them are refused until the IB feed has shown what their
+spreads cost (decided 2026-12-06).
 """
 from __future__ import annotations
 
@@ -37,6 +42,22 @@ NUMERIC = ("max_position_pct", "max_0dte_premium_pct", "max_daily_loss_pct",
 EXCEPTION_CEILINGS = {"max_position_pct": 60.0}
 # for these a LARGER agent value is the tighter one
 LARGER_IS_TIGHTER = {"zero_dte_cutoff_minutes"}
+
+
+# Daily-reset leveraged and inverse ETFs: |leverage| on the daily move.
+LEVERAGE = {
+    **dict.fromkeys(("TQQQ", "SQQQ", "UPRO", "SPXU", "SPXL", "SPXS", "UDOW", "SDOW", "TNA", "TZA",
+                     "SOXL", "SOXS", "TECL", "TECS", "FAS", "FAZ", "LABU", "LABD", "TMF", "TMV",
+                     "FNGU", "FNGD", "YINN", "YANG", "NUGT", "DUST", "BULZ"), 3),
+    **dict.fromkeys(("QLD", "QID", "SSO", "SDS", "DDM", "DXD", "UWM", "TWM", "ROM", "USD",
+                     "NVDL", "NVDU", "TSLL", "TSLT", "CONL", "MSTU", "MSTX", "AAPU", "AMZU",
+                     "GGLL", "METU", "MSFU"), 2),
+    "UVXY": 1.5,
+}
+
+
+def leverage_of(symbol: str) -> float:
+    return LEVERAGE.get(symbol.upper(), 1)
 
 
 @dataclass
@@ -104,6 +125,10 @@ def check(order: OrderRequest, fill_price: float, est_fees: float, acct: Account
         return Rejection("paused", "this agent is paused; it may only close positions")
     if order.asset not in limits["allowed_assets"]:
         return Rejection("asset_not_allowed", f"{order.asset} is not allowed for this agent")
+    leverage = leverage_of(order.symbol)
+    if order.asset == "option" and leverage != 1:
+        return Rejection("leveraged_option", f"{order.symbol} is a {leverage:g}x leveraged ETF; "
+                                             "options on it are not allowed")
     if acct.peak_equity > 0 and acct.equity <= acct.peak_equity * (1 - limits["max_drawdown_pct"] / 100):
         return Rejection("max_drawdown", f"equity {acct.equity:.0f} is {limits['max_drawdown_pct']:g}%+ below "
                                          f"its peak {acct.peak_equity:.0f}")
@@ -124,8 +149,10 @@ def check(order: OrderRequest, fill_price: float, est_fees: float, acct: Account
         return Rejection("insufficient_cash", f"needs {cost + est_fees:.2f}, has {acct.cash:.2f}")
     existing = acct.held.get(order.instrument, {})
     after = cost + existing.get("qty", 0) * existing.get("price", fill_price) * order.multiplier
-    if after > acct.equity * limits["max_position_pct"] / 100:
-        return Rejection("max_position_size", f"{order.instrument} would be {after:.0f}, over "
+    exposure = after * leverage
+    if exposure > acct.equity * limits["max_position_pct"] / 100:
+        size = f"{after:.0f}" if leverage == 1 else f"{after:.0f} ({exposure:.0f} at {leverage:g}x)"
+        return Rejection("max_position_size", f"{order.instrument} would be {size}, over "
                                               f"{limits['max_position_pct']:g}% of equity {acct.equity:.0f}")
     if is_0dte and after > acct.equity * limits["max_0dte_premium_pct"] / 100:
         return Rejection("max_0dte_premium", f"0DTE premium {after:.0f} is over "

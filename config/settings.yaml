@@ -779,6 +779,8 @@ broker:
   stock_slippage_bps: 5       # simulator only
 risk:
   max_position_pct: 20        # one position's value after a buy, % of equity
+                              # leveraged ETFs count at their leverage (TQQQ 3x); no options on them
+                              # (broker/risk.py LEVERAGE)
   max_0dte_premium_pct: 10    # premium in options expiring today, % of equity
   max_daily_loss_pct: 6       # down this much today -> no new buys until tomorrow
   max_drawdown_pct: 30        # this far below peak equity -> agent paused for review

@@ -103,3 +103,34 @@ def test_owner_exception_loosens_up_to_the_ceiling():
     assert lim["max_drawdown_pct"] == 30        # not an allowed exception: unchanged
     assert rule(stock(qty=29), 100.0, 0, acct(), OPEN, lim) is None          # 2900 < 60% of 5000
     assert rule(stock(qty=31), 100.0, 0, acct(), OPEN, lim) == "max_position_size"
+
+
+# --- leveraged ETFs (decided 2026-12-06: count them at their real exposure) ---
+def lev(symbol="TQQQ", side="buy", qty=4, **kw):
+    return OrderRequest("a", symbol, side, qty, **kw)
+
+
+def test_a_leveraged_etf_counts_at_its_leverage():
+    assert rule(lev(qty=3), 100.0, 0, acct(), OPEN, LIMITS) is None                  # 300 x 3 = 900 <= 1000
+    r = check(lev(qty=4), 100.0, 0, acct(), OPEN, LIMITS)                            # 400 x 3 = 1200 > 1000
+    assert r.rule == "max_position_size" and "3x" in r.detail and "1200" in r.detail
+    assert rule(lev("SQQQ", qty=4), 100.0, 0, acct(), OPEN, LIMITS) == "max_position_size"   # inverse: same size
+    assert rule(lev("QLD", qty=6), 100.0, 0, acct(), OPEN, LIMITS) == "max_position_size"    # 600 x 2
+    assert rule(stock(qty=9), 100.0, 0, acct(), OPEN, LIMITS) is None                # plain shares unchanged
+
+
+def test_shares_already_held_count_at_leverage_too():
+    held = {"TQQQ": {"qty": 2, "price": 100.0}}
+    assert rule(lev(qty=1), 100.0, 0, acct(held=held), OPEN, LIMITS) is None         # 300 x 3 = 900
+    assert rule(lev(qty=2), 100.0, 0, acct(held=held), OPEN, LIMITS) == "max_position_size"
+
+
+def test_options_on_a_leveraged_etf_are_not_allowed():
+    order = OrderRequest("a", "TQQQ", "buy", 1, asset="option", option_type="call", strike=50,
+                         expiration="2026-12-04", limit_price=1.0)
+    assert rule(order, 1.0, 0, acct(), OPEN, LIMITS) == "leveraged_option"
+
+
+def test_leverage_lookup():
+    from broker.risk import leverage_of
+    assert (leverage_of("TQQQ"), leverage_of("SQQQ"), leverage_of("SSO"), leverage_of("QQQ")) == (3, 3, 2, 1)
