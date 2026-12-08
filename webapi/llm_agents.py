@@ -71,14 +71,25 @@ def _start_day(created_at: str) -> date:
     return datetime.fromisoformat(created_at).astimezone(ZoneInfo("America/New_York")).date()
 
 
-def _stats(db_path: str, agent: str, book: dict | None, trades: list[dict]) -> dict:
+def benchmark_start(cfg: dict, acct: dict | None) -> date | None:
+    """The day "vs SPY/VWCE" counts from: the agent's `paper_from` (the first day
+    of paper fills, decided 2026-12-03) when set, else the day its book opened."""
+    paper_from = cfg.get("paper_from")
+    if isinstance(paper_from, date):
+        return paper_from
+    if paper_from:
+        return date.fromisoformat(str(paper_from))
+    return _start_day(acct["created_at"]) if acct else None
+
+
+def _stats(db_path: str, agent: str, book: dict | None, trades: list[dict], cfg: dict) -> dict:
     closed = ledger.closed_positions(db_path, agent, limit=1000)
     pnls = [p["realized_pnl"] for p in closed]
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p <= 0]
     runs = journal.recent_runs(db_path, agent, limit=1)
     acct = ledger.get_account(db_path, agent)
-    since = _start_day(acct["created_at"]) if acct else None
+    since = benchmark_start(cfg, acct)
     return {
         "since": since.isoformat() if since else None,
         **benchmarks(since),
@@ -121,7 +132,7 @@ def agents_payload(db_path: str, config: dict) -> dict:
             "schedule": cfg.get("at") or config.get("llm_schedule", {}).get("default", []),
             "starting_balance": cfg.get("starting_balance", 5000),
             "avatar": avatar_for(cfg, i), "mood": mood(cfg, book),
-            "stats": _stats(db_path, name, book, trades),
+            "stats": _stats(db_path, name, book, trades, cfg),
             "book": book, "runs": runs, "journal": entries, "rejections": rejected,
         })
     all_trades.sort(key=lambda t: t["at"], reverse=True)

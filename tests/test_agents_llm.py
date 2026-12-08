@@ -236,6 +236,23 @@ def test_agents_page_payload(tmp_path):
     assert a["runs"][0]["status"] == "running" and a["schedule"] == ["09:50"]
 
 
+def test_benchmark_counts_from_the_first_paper_day(tmp_path):
+    # Decided 2026-12-03: "vs SPY" restarts on the day paper fills begin, not on
+    # the day the book was created (11-26..11-30, a week of dry runs earlier).
+    from datetime import date
+    from webapi.llm_agents import benchmark_start
+    path = make_db(tmp_path)
+    ledger.ensure_account(path, "momentum", 5000)          # the book opens today
+    acct = ledger.get_account(path, "momentum")
+    created = benchmark_start(AGENT, acct)
+    assert benchmark_start(AGENT | {"paper_from": "2026-12-09"}, acct) == date(2026, 12, 9)
+    assert benchmark_start(AGENT | {"paper_from": date(2026, 12, 9)}, acct) == date(2026, 12, 9)  # bare YAML date
+    assert created is not None and benchmark_start(AGENT, None) is None
+    cfg = {**CONFIG, "llm_agents": [AGENT | {"mode": "live", "paper_from": "2026-12-09"}]}
+    from webapi.llm_agents import agents_payload
+    assert agents_payload(path, cfg)["agents"][0]["stats"]["since"] == "2026-12-09"
+
+
 def test_scan_trends(tmp_path):
     d = desk(make_db(tmp_path))
     rows = d.scan_trends(["tsla", "TSLA", "QQQ"])
