@@ -203,3 +203,12 @@ Found while writing this, by reading the code:
   day (`paper_from`). Gamma stays in practice: it gets a fix (the token cap ends
   a wake-up instead of only refusing to start one) and a fresh five-day week from
   the day the fix is live. Before the start: leverage-aware risk gate #58 merged.
+- 2026-12-09: the token cap now ends a wake-up instead of only refusing to start
+  one (`agents/token_meter.py`). Each wake-up may use the cap minus what the agent
+  used today. Near that limit (the last 30k, or two of the wake-up's largest calls
+  if more) every tool but `write_journal` is refused, so the agent journals what
+  it has and finishes; at the limit the runner stops it and records the run as
+  `capped`. Applies to all six. Checked once with the real model on a copy of the
+  database (momentum, allowance forced to 20k): lookups refused, journal written,
+  run stopped as `capped`. Gamma's fresh practice week: 2026-12-10 to 2026-12-16,
+  Gate 1 for gamma after the close on 12-16.

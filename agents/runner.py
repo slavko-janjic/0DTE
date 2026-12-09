@@ -12,6 +12,7 @@ import asyncio
 import logging
 import tempfile
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from agents import prompts
 from agents.desk import Desk
@@ -20,6 +21,7 @@ from llm.client import lean_options
 from broker import service
 from storage import agent_journal as journal
 from storage import digests as dstore
+from agents.token_meter import TokenCapReached, TokenMeter, budget_decision
 
 log = logging.getLogger("agents")
 DEFAULT_MODEL = "sonnet"
@@ -30,7 +32,8 @@ DEFAULT_EFFORT = "xhigh"
 DEFAULT_MAX_TURNS = 30
 DEFAULT_TIMEOUT_S = 600
 # Hard stop per wake-up, in the API-price dollars the SDK reports (a lean
-# wake-up is ~$0.05). The daily token cap only stops a run from STARTING.
+# wake-up is ~$0.05). The daily token cap also ends a wake-up that reaches it
+# (agents/token_meter.py).
 DEFAULT_MAX_BUDGET_USD = 0.30
 MODES = ("off", "dry_run", "live")
 # Calls that fetch nothing new: they write, or repeat what the briefing already says.
@@ -68,45 +71,75 @@ async def _drive(desk: Desk, system: str, prompt: str, model: str, max_turns: in
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": "No web searches left this wake-up."}}
 
-    with tempfile.TemporaryDirectory(prefix="0dte-agent-") as empty:
+    meter = getattr(desk, "meter", None)
+
+    async def budget_gate(input_data, tool_use_id, context):
+        return budget_decision(meter, (input_data or {}).get("tool_name", ""))
+
+    # ignore_cleanup_errors: a wake-up stopped at the cap can end while the CLI still
+    # holds the folder (Windows), and that must not replace the "capped" status.
+    with tempfile.TemporaryDirectory(prefix="0dte-agent-", ignore_cleanup_errors=True) as empty:
         options = ClaudeAgentOptions(
             model=model, effort=effort, system_prompt=system, tools=["WebSearch"],
             allowed_tools=tool_names + ["WebSearch"], mcp_servers={"desk": server},
             max_turns=max_turns, max_budget_usd=max_budget_usd, cwd=empty, **lean_options(),
-            hooks={"PreToolUse": [HookMatcher(matcher="WebSearch", hooks=[websearch_gate])]})
+            hooks={"PreToolUse": [HookMatcher(matcher="WebSearch", hooks=[websearch_gate]),
+                                  HookMatcher(matcher=None, hooks=[budget_gate])]})
         texts, result = [], None
 
         async def go():
+            stream = query(prompt=prompt, options=options)
+            try:
+                async for msg in stream:
+                    await on_message(msg)
+            finally:
+                await stream.aclose()
+
+        async def on_message(msg):
             nonlocal result
-            async for msg in query(prompt=prompt, options=options):
-                if isinstance(msg, AssistantMessage):
-                    texts.extend(b.text for b in msg.content if isinstance(b, TextBlock))
-                    for b in msg.content:
-                        if isinstance(b, ToolUseBlock):
-                            name = b.name.replace("mcp__desk__", "")
-                            desk.lookups += name not in NOT_LOOKUPS
-                            log.info("  %s tool %s %s", desk.agent, name, str(b.input)[:120])
-                    u = msg.usage or {}
-                    if u:
-                        log.info("  %s turn: in %s, cache read %s, cache write %s, out %s", desk.agent,
-                                 u.get("input_tokens"), u.get("cache_read_input_tokens"),
-                                 u.get("cache_creation_input_tokens"), u.get("output_tokens"))
-                elif isinstance(msg, SystemMessage) and getattr(msg, "subtype", "") == "init":
-                    data = getattr(msg, "data", {}) or {}
-                    servers = [s.get("name") if isinstance(s, dict) else str(s) for s in data.get("mcp_servers", [])]
-                    log.info("  %s session: %d tools %s, mcp servers %s, skills %d", desk.agent,
-                             len(data.get("tools", [])), [t for t in data.get("tools", []) if not str(t).startswith("mcp__desk")],
-                             servers, len(data.get("skills", []) or []))
-                elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
-                    for b in msg.content:
-                        size = len(str(getattr(b, "content", "") or ""))
-                        if size > 4000:
-                            log.info("  %s big tool result: %d chars", desk.agent, size)
-                elif isinstance(msg, ResultMessage):
-                    result = msg
+            if isinstance(msg, AssistantMessage):
+                texts.extend(b.text for b in msg.content if isinstance(b, TextBlock))
+                for b in msg.content:
+                    if isinstance(b, ToolUseBlock):
+                        name = b.name.replace("mcp__desk__", "")
+                        desk.lookups += name not in NOT_LOOKUPS
+                        log.info("  %s tool %s %s", desk.agent, name, str(b.input)[:120])
+                u = msg.usage or {}
+                if meter is not None:
+                    meter.add(getattr(msg, "message_id", None) or id(msg), u)
+                    if meter.state == "over":
+                        raise TokenCapReached(f"{meter.total} tokens this wake-up, {meter.allowance} allowed")
+                if u:
+                    log.info("  %s turn: in %s, cache read %s, cache write %s, out %s", desk.agent,
+                             u.get("input_tokens"), u.get("cache_read_input_tokens"),
+                             u.get("cache_creation_input_tokens"), u.get("output_tokens"))
+            elif isinstance(msg, SystemMessage) and getattr(msg, "subtype", "") == "init":
+                data = getattr(msg, "data", {}) or {}
+                servers = [s.get("name") if isinstance(s, dict) else str(s) for s in data.get("mcp_servers", [])]
+                log.info("  %s session: %d tools %s, mcp servers %s, skills %d", desk.agent,
+                         len(data.get("tools", [])), [t for t in data.get("tools", []) if not str(t).startswith("mcp__desk")],
+                         servers, len(data.get("skills", []) or []))
+            elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
+                for b in msg.content:
+                    size = len(str(getattr(b, "content", "") or ""))
+                    if size > 4000:
+                        log.info("  %s big tool result: %d chars", desk.agent, size)
+            elif isinstance(msg, ResultMessage):
+                result = msg
 
         await asyncio.wait_for(go(), timeout)
     return result, texts
+
+
+def _allowance(db_path: str, config: dict, agent_cfg: dict) -> int | None:
+    """Tokens this wake-up may use: the daily cap minus what the agent used
+    today (exchange time). None when the agent has no cap."""
+    cap = agent_cfg.get("max_tokens_per_day")
+    if not cap:
+        return None
+    tz = ZoneInfo(config.get("market_hours", {}).get("timezone", "America/New_York"))
+    start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(cap) - journal.tokens_today(db_path, agent_cfg["name"], start.astimezone(timezone.utc).isoformat())
 
 
 def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = None, market=None,
@@ -122,6 +155,7 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
     run_id = journal.start_run(db_path, name, mode)
     market = market or service.market_state(config)
     desk = Desk(db_path, config, agent_cfg, run_id, mode, market=market)
+    desk.meter = TokenMeter(_allowance(db_path, config, agent_cfg))
     status, summary, error, res = "ok", None, None, None
     try:
         portfolio = desk.portfolio()
@@ -137,11 +171,13 @@ def run_agent(db_path: str, config: dict, agent_cfg: dict, mode: str | None = No
             status, error = "error", str(res.result or res.subtype)[:500]
         final = (res.result if res is not None and res.result else (texts[-1] if texts else "")) or ""
         summary = summary_line(final)
+    except TokenCapReached as exc:
+        status, error = "capped", f"daily token cap reached mid-wake-up ({exc})"
     except asyncio.TimeoutError:
         status, error = "timeout", "wake-up ran past its time limit"
     except Exception as exc:  # noqa: BLE001
         status, error = "error", f"{type(exc).__name__}: {exc}"[:500]
-    usage = dict(res.usage or {}) if res is not None else {}
+    usage = dict(res.usage or {}) if res is not None else (desk.meter.usage() if desk.meter.total else {})
     tokens_in = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens",
                                                 "cache_creation_input_tokens"))
     thinking = (usage.get("output_tokens_details") or {}).get("thinking_tokens")
