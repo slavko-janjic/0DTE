@@ -738,3 +738,65 @@ Lab cross-check (the lab's honest-fill trades vs the replay, same ticker, day, s
 | null_put | 66 | +0.2% | +8.6% | +0.81 |
 
 Days after 2026-12-04: none in this run (the window ends there; later days will be reported separately as 'since the plan').
+
+
+# Selling 0DTE options on the 200 EMA - 2026-12-10
+
+A strategy from a Reddit post, tested on **real option prices** at the owner's
+request: after each 1-minute close, if QQQ is above its 200-period EMA be short
+the at-the-money 0DTE put, if below be short the ATM call; flip on every cross,
+flat at 15:50. Rules, costs and the pass rule were committed before any option
+price was fetched (`docs/superpowers/specs/2026-12-10-ema-short-0dte-design.md`).
+Tool: `python research.py emashort` (`analytics/ema_short.py`). 702-704 sessions
+per ticker, 2024-02-16 to 2026-12-09, one contract, Alpaca 1-minute trade
+prices, the measured half-spread and $2.10 of fees per position.
+
+## Verdict
+
+**FAIL on both tickers, reliably: about -$60 a day on QQQ (t -5.5) and -$46 on
+SPY (t -5.9), negative in every year.**
+
+- **Before costs it earns nothing:** about -$2 a day gross on both tickers. The
+  premium collected and the losses on reversals cancel out.
+- **Costs decide it:** about 14 positions a day (90th percentile 28), each
+  paying $2.10 of fees and the spread. On QQQ that is roughly $55-60 a day, the
+  whole loss. Even with a zero spread it loses about $31 a day.
+- **The EMA side adds nothing:** the same flips with the side drawn by a coin
+  lose about as much (QQQ -$75, SPY -$38 a day).
+- **Tails:** worst day -$3,820 (QQQ) on one contract, the worst 5% of days
+  average -$800, deepest drawdown -$44,465. About -0.6% of the margin a day.
+- **Why it looked good on Reddit:** only 5 of 35 months were positive on QQQ
+  (4 of 35 on SPY). November 2026, the poster's "few weeks", was one of the
+  best: +$1,140 on QQQ and +$1,550 on SPY. A trending month makes few crosses;
+  most months chop.
+
+Nothing goes to the lab. The question is closed.
+
+## Full tables
+
+Window: 2024-02-16 .. 2026-12-09. Half-spread h: QQQ $0.01, SPY $0.005. Fees $2.10 a position (round trip). One contract. Pass: t >= 2.23, every year > 0.
+
+Coverage:
+
+| Ticker | Year | Unusable | Sessions | Kept |
+|---|---|---|---|---|
+| SPY | 2024 | 0 | 220 | yes |
+| SPY | 2025 | 1 | 250 | yes |
+| SPY | 2026 | 0 | 235 | yes |
+| QQQ | 2024 | 0 | 220 | yes |
+| QQQ | 2025 | 2 | 250 | yes |
+| QQQ | 2026 | 1 | 235 | yes |
+
+## Results ($ per day, one contract, net of spread and fees)
+
+| Ticker | Days | $/day | t | 2024 | 2025 | 2026 | $/day at 3h | $/day at h=0 | Verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| SPY | 704 | -45.65 | -5.93 | -44.74 (220) | -64.85 (249) | -26.15 (235) | -74.16 | -31.39 | **FAIL (reliably loses)** |
+| QQQ | 702 | -59.97 | -5.54 | -63.85 (220) | -87.19 (248) | -27.48 (234) | -116.62 | -31.65 | **FAIL (reliably loses)** |
+
+## Descriptive
+
+| Ticker | Winning days | Positions/day (median / 90th) | Worst day | Worst 5% of days (mean) | Deepest drawdown | Return on margin/day | Random side $/day (t) | Skipped entries | Earlier-bar buy-backs |
+|---|---|---|---|---|---|---|---|---|---|
+| SPY | 45% | 13 / 28 | -2,097 | -592 | -34,169 | -0.376% | -37.63 (-3.68) | 7 | 6 |
+| QQQ | 47% | 12 / 28 | -3,820 | -800 | -44,465 | -0.568% | -75.20 (-5.75) | 7 | 9 |

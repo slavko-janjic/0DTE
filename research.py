@@ -14,6 +14,7 @@
     python research.py calibrate-options         # half-spreads for the real-price replay
     python research.py realprice [--report PATH] # the 12 pre-registered real-price tests
     python research.py fillgap [--since DATE] [--no-fetch] [--report PATH]
+    python research.py emashort [--fetch] [--report PATH]  # the 200-EMA short-0DTE replay (pre-registered)
                                                  # the lab's fills vs real option trades
 
 Spec: docs/superpowers/specs/2026-10-19-signal-research-lab-design.md.
@@ -22,6 +23,7 @@ history cache beside the database (<data dir>/history), never to the database.
 """
 import argparse
 import json
+import random
 import sqlite3
 import statistics
 from collections import defaultdict
@@ -29,7 +31,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from analytics import fill_gap, intraday_lab, option_replay, option_sim, premarket_lab, session_lab, share_lab
+from analytics import ema_short, fill_gap, intraday_lab, option_replay, option_sim, premarket_lab, session_lab, share_lab
 from paper_trading.costs import round_trip_fees
 from config import database_path, load_settings
 from data import history, option_history
@@ -1233,6 +1235,120 @@ def cmd_fillgap(config: dict, since: str, fetch: bool, report: str | None) -> No
         print(f"\nWrote {report}")
 
 
+# --- the 200-EMA short-0DTE replay (docs/superpowers/specs/2026-12-10-ema-short-0dte-design.md) ---
+
+EMA_FROM = date(2024, 2, 16)
+EMA_END = date(2026, 12, 9)
+EMA_DIR = "ema_short"
+
+
+def _ema_days(cache: Path, ticker: str) -> list[tuple]:
+    """[(day, {minute: close}, in_window)] for every raw session, oldest first.
+    The EMA runs over all of them; only complete sessions in the window, with a
+    session before them, are traded."""
+    raw = history.load_bars(history.raw_dir(cache), ticker)
+    if not raw:
+        raise SystemExit(f"No raw {ticker} bars - run: python research.py emashort --fetch")
+    out = []
+    for i, s in enumerate(session_lab.sessions_from_bars(raw)):
+        closes = {m: b.close for m, b in s.bars.items()}
+        out.append((s.day, closes, i > 0 and s.complete() and EMA_FROM <= s.day <= EMA_END))
+    return out
+
+
+def _drawdown(values: list[float]) -> float:
+    peak = total = worst = 0.0
+    for v in values:
+        total += v
+        peak = max(peak, total)
+        worst = min(worst, total - peak)
+    return worst
+
+
+def cmd_emashort(config: dict, fetch: bool, report: str | None) -> None:
+    db, cache = _paths(config)
+    root = cache / EMA_DIR
+    if fetch:
+        keys = history.load_keys(Path(db).parent)
+        for ticker in TICKERS:
+            history.update_cache(history.raw_dir(cache), ticker, keys, EMA_END,
+                                 first_year=OPTIONS_FROM.year, adjustment="raw")
+        print(f"Fetching 0DTE option minute bars into {option_history.options_dir(root)}")
+        for ticker in TICKERS:
+            needs = {d: ema_short.contracts_needed(c) for d, c, ok in _ema_days(cache, ticker) if ok}
+            n = option_history.update_cache(root, ticker, needs, keys)
+            print(f"  {ticker}: {n} new days ({len(needs)} sessions in the window)")
+    spreads_path = option_history.options_dir(cache) / SPREADS_FILE
+    h = {t: max(v.values()) for t, v in json.loads(spreads_path.read_text(encoding="utf-8"))["h"].items()}
+    fees = round_trip_fees(1, config.get("costs"))
+    floor = ema_short.FLOOR
+    lines = [f"Window: {EMA_FROM} .. {EMA_END}. Half-spread h: QQQ ${h['QQQ']}, SPY ${h['SPY']}. "
+             f"Fees ${fees:.2f} a position (round trip). One contract. Pass: t >= {floor}, every year > 0.", ""]
+    years = " | ".join(str(y) for y in option_replay.YEARS)
+    table = ["| Ticker | Days | $/day | t | " + years + " | $/day at 3h | $/day at h=0 | Verdict |",
+             "|---|---|---|---|" + "---|" * len(option_replay.YEARS) + "---|---|---|"]
+    detail = ["| Ticker | Winning days | Positions/day (median / 90th) | Worst day | Worst 5% of days (mean) | "
+              "Deepest drawdown | Return on margin/day | Random side $/day (t) | Skipped entries | "
+              "Earlier-bar buy-backs |", "|---|---|---|---|---|---|---|---|---|---|"]
+    coverage = ["| Ticker | Year | Unusable | Sessions | Kept |", "|---|---|---|---|---|"]
+    for ticker in TICKERS:
+        days = _ema_days(cache, ticker)
+        emas = ema_short.ema_series([(d, c) for d, c, _ in days])
+        legbars = option_history.load_legbars(root, ticker)
+        runs = {m: {} for m in (1, 3, 0)}
+        coin, rng = {}, random.Random(ema_short.COIN_SEED)
+        sessions = {y: 0 for y in option_replay.YEARS}
+        unusable = {y: 0 for y in option_replay.YEARS}
+        for day, closes, ok in days:
+            if not ok:
+                continue
+            sessions[day.year] += 1
+            bars = legbars.get(day, {})
+            base = ema_short.simulate_day(closes, emas[day], bars, h[ticker], fees)
+            if not base.usable:
+                unusable[day.year] += 1
+                continue
+            runs[1][day] = base
+            for mult in (3, 0):
+                runs[mult][day] = ema_short.simulate_day(closes, emas[day], bars, h[ticker] * mult, fees)
+            coin[day] = ema_short.simulate_day(closes, emas[day], bars, h[ticker], fees, coin=rng)
+        dropped = {y for y in option_replay.YEARS if sessions[y] and unusable[y] > 0.20 * sessions[y]}
+        for y in option_replay.YEARS:
+            coverage.append(f"| {ticker} | {y} | {unusable[y]} | {sessions[y]} | {'no' if y in dropped else 'yes'} |")
+        keep = {d for d in runs[1] if d.year not in dropped}
+        daily = {m: {d: runs[m][d].pnl for d in keep} for m in runs}
+        if len(keep) < 400:
+            table.append(f"| {ticker} | {len(keep)} | - | - | " + " | " * len(option_replay.YEARS)
+                         + " - | - | too few usable days |")
+            continue
+        s = option_replay.summarize(daily[1])
+        s3, s0 = (option_replay.summarize(daily[m])["mean"] for m in (3, 0))
+        v = ema_short.verdict(s["mean"], s["t"], all(y["mean"] is not None and y["mean"] > 0
+                                                     for y in s["years"].values()), s3)
+        table.append(f"| {ticker} | {s['days']} | {s['mean']:+.2f} | {s['t']:+.2f} | "
+                     + " | ".join(f"{y['mean']:+.2f} ({y['days']})" if y["mean"] is not None else "-"
+                                  for y in s["years"].values())
+                     + f" | {s3:+.2f} | {s0:+.2f} | **{v}** |")
+        ordered = [daily[1][d] for d in sorted(keep)]
+        counts = sorted(len(runs[1][d].positions) for d in keep)
+        worst = sorted(ordered)[:max(1, len(ordered) // 20)]
+        opening = {d: c[min(c)] for d, c, _ in days}       # the 09:30 bar's close
+        rom = [runs[1][d].pnl / ema_short.margin(opening[d], runs[1][d].positions[0].sell) for d in keep]
+        c = option_replay.summarize({d: coin[d].pnl for d in keep})
+        detail.append(f"| {ticker} | {sum(v > 0 for v in ordered) / len(ordered):.0%} | "
+                      f"{statistics.median(counts):.0f} / {counts[int(0.9 * (len(counts) - 1))]} | "
+                      f"{min(ordered):+,.0f} | {statistics.fmean(worst):+,.0f} | {_drawdown(ordered):+,.0f} | "
+                      f"{statistics.fmean(rom) * 100:+.3f}% | {c['mean']:+.2f} ({c['t']:+.2f}) | "
+                      f"{sum(runs[1][d].skips for d in keep)} | {sum(runs[1][d].fallbacks for d in keep)} |")
+    lines += ["Coverage:", ""] + coverage + ["", "## Results ($ per day, one contract, net of spread and fees)",
+                                             ""] + table + ["", "## Descriptive", ""] + detail
+    text = "\n".join(lines)
+    print(text)
+    if report:
+        Path(report).write_text(text + "\n", encoding="utf-8")
+        print(f"\nWrote {report}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1262,6 +1378,9 @@ def main() -> None:
     fillgap.add_argument("--since", default=FILL_GAP_SINCE, help="first session (YYYY-MM-DD)")
     fillgap.add_argument("--no-fetch", action="store_true", help="use the cached real bars only")
     fillgap.add_argument("--report", default=None, help="also write the tables to this file")
+    ema = sub.add_parser("emashort", help="the pre-registered 200-EMA short-0DTE replay")
+    ema.add_argument("--fetch", action="store_true", help="top up raw bars and fetch the option bars first")
+    ema.add_argument("--report", default=None, help="also write the tables to this file")
     labstats = sub.add_parser("labstats", help="what moved the lab's trades")
     labstats.add_argument("--since", default=None, help="first entry date (default: honest-fill cutover)")
     args = parser.parse_args()
@@ -1286,6 +1405,8 @@ def main() -> None:
         cmd_shares(config, args.report)
     elif args.command == "fillgap":
         cmd_fillgap(config, args.since, not args.no_fetch, args.report)
+    elif args.command == "emashort":
+        cmd_emashort(config, args.fetch, args.report)
     elif args.command == "labstats":
         cmd_labstats(config, args.since)
     elif args.command == "oos":
