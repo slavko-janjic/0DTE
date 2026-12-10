@@ -212,3 +212,9 @@ Found while writing this, by reading the code:
   database (momentum, allowance forced to 20k): lookups refused, journal written,
   run stopped as `capped`. Gamma's fresh practice week: 2026-12-10 to 2026-12-16,
   Gate 1 for gamma after the close on 12-16.
+- 2026-12-10: owner's decision: gamma passes Gate 1 on the 2026-12-02 to 2026-12-08
+  week after all. The cap overrun (222,299 on 12-07, one day of five) was judged
+  acceptable, and the 12-09 fix now stops a wake-up at the cap. The fresh practice
+  week and the 12-16 Gate 1 are cancelled. Gamma starts paper fills on 2026-12-10
+  from its 14:30 wake-up (the three before it that day ran as practice), with its
+  cap unchanged at 200,000; its "vs SPY/VWCE" counts from that day.

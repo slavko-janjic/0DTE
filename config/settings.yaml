@@ -825,7 +825,8 @@ llm_agents:
     about: "Same-day QQQ/SPY options around gamma walls and the dealer regime; flat by the close."
     persona: gamma.md
     avatar: { color: "#ef4444", eyes: sharp, accessory: goggles }
-    mode: dry_run                  # Gate 1 FAILED (token cap 222k on 12-07): fix, then a fresh 5-day practice week
+    mode: live                     # paper fills from 2026-12-10 (owner passed Gate 1 despite the 12-07 cap overrun)
+    paper_from: "2026-12-10"       # "vs SPY/VWCE" counts from here
     model: claude-sonnet-5-5
     effort: xhigh
     control: coin
