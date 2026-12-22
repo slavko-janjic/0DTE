@@ -800,3 +800,47 @@ Coverage:
 |---|---|---|---|---|---|---|---|---|---|
 | SPY | 45% | 13 / 28 | -2,097 | -592 | -34,169 | -0.376% | -37.63 (-3.68) | 7 | 6 |
 | QQQ | 47% | 12 / 28 | -3,820 | -800 | -44,465 | -0.568% | -75.20 (-5.75) | 7 | 9 |
+
+---
+
+# Morning 10:30, strong or agreed mornings only - 2026-12-22
+
+Does `trail30@10:30` pay if it sits out weak moves, or mornings when SPY and QQQ
+point opposite ways? Rules and pass mark were committed first
+(`docs/superpowers/specs/2026-12-22-strong-morning-design.md`); tool:
+`python research.py strongmorning`. Same real option prices, window and costs as
+the 2026-12-06 replay, and its unfiltered row reproduces that result exactly.
+
+## Verdict
+
+**All three filters: NO.** None makes money after costs, so none gets an agent and
+"filter trail30 by its size or by agreement" is closed.
+
+- **Strong moves only** (at least the ticker's median move) drops half the trades
+  and nets -0.3% a trade against -1.1%, but the trades it skips did no worse than
+  the ones it keeps (t +0.05). The size of the move carries no information.
+- **SPY and QQQ agree** is the best of the three: net -0.5%, excess +2.9% (t 1.84),
+  positive every year. The skipped mornings did worse (-4.1%), but there are few of
+  them and the gap is within noise (t +1.31).
+- **Both together** is no better than either.
+- 2026 is weak whatever the filter (+0.2% to +1.4% over the coin). The fade seen on
+  2026-12-06 isn't caused by weak or split mornings.
+
+## Full tables
+
+Real option prices, 2024-02-01 .. 2026-12-04, 710 usable days; floor t = 2.38. trail30 is today's rule.
+
+| Rule | Days | Trades | Excess/trade | t | 2024 | 2025 | 2026 | Net/trade | Net at 3h | Net at h=0 | Win % | 2016-2023 simulated excess (t, days) | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| trail30 | 710 | 1412 | +2.3% | +1.72 | +3.6 (228) | +2.9 (250) | +0.4 (232) | -1.1% | -2.4% | -0.6% | 44 | +1.9% (+2.35, 1988) | **today's rule** |
+| V1 strong | 432 | 728 | +3.0% | +1.61 | +5.5 (143) | +3.4 (143) | +0.2 (146) | -0.3% | -1.9% | -0.2% | 44 | +2.3% (+1.98, 1218) | **NO** |
+| V2 agree | 602 | 1201 | +2.9% | +1.84 | +3.9 (193) | +3.3 (209) | +1.4 (200) | -0.5% | -1.9% | -0.1% | 45 | +2.2% (+2.32, 1654) | **NO** |
+| V3 both | 413 | 708 | +2.8% | +1.47 | +5.1 (136) | +2.9 (136) | +0.5 (141) | -0.7% | -2.1% | -0.5% | 44 | +1.3% (+1.04, 1140) | **NO** |
+
+Descriptive: the trades each filter keeps against the ones it skips (net per trade).
+
+| Rule | Kept | Skipped | Difference t | Kept, SPY | Kept, QQQ |
+|---|---|---|---|---|---|
+| V1 strong | -0.3% | -0.5% | +0.05 | -0.7% (359) | -1.2% (369) |
+| V2 agree | -0.5% | -4.1% | +1.31 | +0.4% (602) | -1.2% (599) |
+| V3 both | -0.7% | -0.1% | -0.20 | -1.3% (347) | -1.0% (361) |
