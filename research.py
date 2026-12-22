@@ -25,13 +25,14 @@ import argparse
 import json
 import random
 import sqlite3
+import math
 import statistics
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from analytics import (ema_short, fill_gap, intraday_lab, learned_morning, option_replay, option_sim,
+from analytics import (all_day_shares, ema_short, fill_gap, intraday_lab, learned_morning, option_replay, option_sim,
                        premarket_lab, session_lab, share_lab, strong_morning)
 from paper_trading.costs import round_trip_fees
 from config import database_path, load_settings
@@ -1592,6 +1593,87 @@ def cmd_learnedmorning(config: dict, step: str, report: str | None) -> None:
         _learned_exam(config, report)
 
 
+def cmd_alldayshares(config: dict, report: str | None) -> None:
+    """The pre-registered all-day trend rule on SPY and QQQ shares."""
+    ads = all_day_shares
+    _, cache = _paths(config)
+    sessions = {t: [s for s in session_lab.sessions_from_bars(history.load_bars(cache, t)) if s.day <= ads.END]
+                for t in TICKERS}
+    runs = {step: {t: ads.replay(ss, step) for t, ss in sessions.items()} for step in (ads.STEP, 5)}
+
+    def daily(days: dict, value) -> dict:
+        """{day: value averaged over the tickers}."""
+        return option_replay.per_day({(t, d.day): value(d) for t, ds in days.items() for d in ds})
+
+    def cell(series: dict) -> str:
+        """bp a day (t)."""
+        v = list(series.values())
+        return f"{_mean(v) * 1e4:+.2f} ({session_lab._t(v):+.2f})"
+
+    def sided(side: int):
+        return lambda d: sum(x.gross - 2 * ads.COST_BPS / 1e4 for x in d.trades if x.side == side)
+
+    def drawdown(series: dict) -> float:
+        """Deepest fall of the compounded curve, %."""
+        equity = peak = 1.0
+        worst = 0.0
+        for day in sorted(series):
+            equity *= 1 + series[day]
+            peak = max(peak, equity)
+            worst = min(worst, equity / peak - 1)
+        return worst * 100
+
+    main_run = runs[ads.STEP]
+    net = {bps: daily(main_run, lambda d, b=bps: d.net(b)) for bps in ads.COSTS}
+    base = net[ads.COST_BPS]
+    after = {d: v for d, v in base.items() if d >= ads.PUBLISHED}
+    verdict = ads.verdict(_mean(base.values()), session_lab._t(list(base.values())), _mean(after.values()),
+                          _mean(net[ads.STRESS_BPS].values()))
+    lines = [f"SPY and QQQ shares, {min(base)} .. {max(base)}, {len(base)} days ({len(after)} after publication). "
+             f"bp of the position a day, net of {ads.COST_BPS} bp a side unless noted; t in brackets.", "",
+             f"**Verdict: {verdict}**", "",
+             "| Cost a side | Whole window | After publication |", "|---|---|---|"]
+    for bps, series in net.items():
+        lines.append(f"| {bps} bp | {cell(series)} | {cell({d: v for d, v in series.items() if d >= ads.PUBLISHED})} |")
+    periods = [(n, lambda d, a=a, b=b: a <= d.year <= b) for n, a, b in session_lab.PERIODS]
+    lines += ["", "| Descriptive | Whole window | " + " | ".join(n for n, _ in periods) + " |",
+              "|---|---|" + "---|" * len(periods)]
+    rows = {"Bot, SPY + QQQ, net": base, "Bot, before costs": net[0.0]}
+    rows.update({f"Bot, {t}, net": daily({t: main_run[t]}, lambda d: d.net(ads.COST_BPS)) for t in TICKERS})
+    rows.update({"Long side, net": daily(main_run, sided(1)), "Short side, net": daily(main_run, sided(-1)),
+                 "Checking every 5 minutes, net": daily(runs[5], lambda d: d.net(ads.COST_BPS)),
+                 "Checking every 5 minutes, before costs": daily(runs[5], lambda d: d.net(0)),
+                 "Buy the open, sell the close (no costs)": daily(main_run, lambda d: d.open_to_close)})
+    for name, series in rows.items():
+        lines.append(f"| {name} | {cell(series)} | " + " | ".join(
+            cell({d: v for d, v in series.items() if keep(d)}) for _, keep in periods) + " |")
+    lines += ["", "| Trades | A day per ticker | Days with none | Win rate | Average win | Average loss |",
+              "|---|---|---|---|---|---|"]
+    for step, run in runs.items():
+        days = [d for ds in run.values() for d in ds]
+        got = [(x.gross - 2 * ads.COST_BPS / 1e4) * 100 for d in days for x in d.trades]
+        lines.append(f"| Every {step} minutes | {len(got) / len(days):.2f} | "
+                     f"{sum(not d.trades for d in days) / len(days):.0%} | {sum(g > 0 for g in got) / len(got):.0%} | "
+                     f"{_mean(g for g in got if g > 0):+.2f}% | {_mean(g for g in got if g <= 0):+.2f}% |")
+    hold = {}
+    for t, ss in sessions.items():
+        closes = [(s.day, s.last_close()) for s in ss]
+        hold.update({(t, d): c / before - 1 for (_, before), (d, c) in zip(closes, closes[1:]) if d >= min(base)})
+    hold = option_replay.per_day(hold)
+    lines += ["", "| $10,000, compounded | A year | Volatility a year | Sharpe | Deepest fall | Worst day |",
+              "|---|---|---|---|---|---|"]
+    for name, series in (("Bot, net", base), ("Bot after publication, net", after), ("Buy and hold", hold),
+                         ("Buy and hold after publication", {d: v for d, v in hold.items() if d >= ads.PUBLISHED})):
+        v = list(series.values())
+        year = math.prod(1 + x for x in v) ** (252 / len(v)) - 1
+        lines.append(f"| {name} | {year:+.1%} | {statistics.stdev(v) * 252 ** .5:.1%} | "
+                     f"{_mean(v) / statistics.stdev(v) * 252 ** .5:+.2f} | {drawdown(series):.1f}% | {min(v):+.1%} |")
+    text = "\n".join(lines)
+    print(text)
+    if report:
+        Path(report).write_text(text + "\n", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1629,6 +1711,8 @@ def main() -> None:
     learned = sub.add_parser("learnedmorning", help="the pre-registered 10:30 model with market inputs")
     learned.add_argument("step", choices=("fetch", "train", "exam"))
     learned.add_argument("--report")
+    all_day = sub.add_parser("alldayshares", help="the pre-registered all-day trend rule on shares")
+    all_day.add_argument("--report")
     labstats = sub.add_parser("labstats", help="what moved the lab's trades")
     labstats.add_argument("--since", default=None, help="first entry date (default: honest-fill cutover)")
     args = parser.parse_args()
@@ -1659,6 +1743,8 @@ def main() -> None:
         cmd_strongmorning(config, args.report)
     elif args.command == "learnedmorning":
         cmd_learnedmorning(config, args.step, args.report)
+    elif args.command == "alldayshares":
+        cmd_alldayshares(config, args.report)
     elif args.command == "labstats":
         cmd_labstats(config, args.since)
     elif args.command == "oos":
