@@ -1531,6 +1531,58 @@ def _learned_train(config: dict) -> None:
     print(f"Saved {MODEL_FILE}")
 
 
+def _learned_exam(config: dict, report: str | None) -> None:
+    """The committed model on real option prices, once."""
+    _, cache = _paths(config)
+    model = json.loads(MODEL_FILE.read_text(encoding="utf-8"))
+    trades, full, cov, start = _replay_1030(config, cache)
+    inputs = _learned_inputs(full, cache)
+    predicted = {k: learned_morning.predict(model["weights"], x) for k, x in inputs.items()}
+    rules = {"trail30 (today's rule)": {k: x[0] for k, x in inputs.items()},
+             "Model, confident days": {k: learned_morning.decide(p) for k, p in predicted.items()},
+             "Model, every day": predicted,
+             "Own inputs only, every day": {k: learned_morning.predict(model["own_weights"], x)
+                                            for k, x in inputs.items()}}
+
+    def rows(scores: dict, mult: int = 1) -> dict:
+        out = {}
+        for key, (call, put) in trades[mult].items():
+            if scores.get(key):
+                net = (call if scores[key] > 0 else put).ret_pct
+                out[key] = (net, net - (call.ret_pct + put.ret_pct) / 2)
+        return out
+
+    def summary(values: dict, i: int) -> dict:
+        return option_replay.summarize(option_replay.per_day({k: v[i] for k, v in values.items()}))
+
+    seen = [abs(predicted[k]) for k in trades[1] if k in predicted]
+    years = " | ".join(str(y) for y in option_replay.YEARS)
+    lines = [f"Real option prices, {start} .. {option_replay.END}, {cov['days']} usable days; floor t = "
+             f"{learned_morning.FLOOR:.2f}. Confident = |prediction| >= {learned_morning.HURDLE}; over "
+             f"{len(seen)} ticker-days the largest was {max(seen):.2f}, the median "
+             f"{statistics.median(seen):.2f}.", "",
+             f"| Rule | Days | Trades | Excess/trade | t | {years} | Net/trade | Net at 3h | Net at h=0 | "
+             f"SPY net | QQQ net | Verdict |",
+             "|---|---|---|---|---|" + "---|" * len(option_replay.YEARS) + "---|---|---|---|---|---|"]
+    for name, scores in rules.items():
+        r = rows(scores)
+        excess, net = summary(r, 1), summary(r, 0)
+        verdict = (learned_morning.verdict(excess, net, model["early"], model["early_trail30"])
+                   if name == "Model, confident days" else "descriptive")
+        if not r:
+            lines.append(f"| {name} | 0 | 0 | - | - |" + " - (0) |" * len(option_replay.YEARS)
+                         + f" - | - | - | - | - | **{verdict}** |")
+            continue
+        by_ticker = " | ".join(_pct(_mean(v[0] for (t, _), v in r.items() if t == x)) for x in TICKERS)
+        lines.append(f"| {name} | {excess['days']} | {len(r)} | {_pct(excess['mean'])} | {excess['t']:+.2f} | "
+                     f"{_years(excess)} | {_pct(net['mean'])} | {_pct(summary(rows(scores, 3), 0)['mean'])} | "
+                     f"{_pct(summary(rows(scores, 0), 0)['mean'])} | {by_ticker} | **{verdict}** |")
+    text = "\n".join(lines)
+    print(text)
+    if report:
+        Path(report).write_text(text + "\n", encoding="utf-8")
+
+
 def cmd_learnedmorning(config: dict, step: str, report: str | None) -> None:
     if step == "fetch":
         _learned_fetch(config)

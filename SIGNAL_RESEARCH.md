@@ -844,3 +844,60 @@ Descriptive: the trades each filter keeps against the ones it skips (net per tra
 | V1 strong | -0.3% | -0.5% | +0.05 | -0.7% (359) | -1.2% (369) |
 | V2 agree | -0.5% | -4.1% | +1.31 | +0.4% (602) | -1.2% (599) |
 | V3 both | -0.7% | -0.1% | -0.20 | -1.3% (347) | -1.0% (361) |
+
+---
+
+# A 10:30 model that sees the wider market - 2026-12-22
+
+Can the 10:30 bot pick better with breadth, chips, bonds, the dollar and high-yield
+credit beside SPY's and QQQ's own moves? Rules committed before the data was
+downloaded (`docs/superpowers/specs/2026-12-22-learned-morning-design.md`), the
+fitted model committed before the exam (`analytics/learned_morning_model.json`).
+Tool: `python research.py learnedmorning fetch|train|exam`.
+
+## Verdict
+
+**NO. The model never expects to cover its costs, so it never trades, and no agent
+is added.**
+
+- **It was to trade only when it expected at least 3.4% over a coin**, what a 10:30
+  coin flip really loses. In training that happened on 6 held-out days in eight
+  years; in the exam on none of 710 (largest prediction 3.38, median 1.01). The
+  penalty shrinks predictions, so this bar is strict, but it was fixed beforehand.
+- **The wider market adds nothing.** Trading every day (descriptive), the full model
+  beats the coin by +3.4% and the same model with only SPY's and QQQ's own moves by
+  +3.3%. In the 2016-2023 held-out years neither beat plain trail30 (+1.6% and
+  +1.5% against +1.9%).
+- **Blending the ticker's own three signals gets to break-even, not past it**: net
+  -0.0% a trade against trail30's -1.1%, excess +3.3% (t 2.53). It isn't a pass:
+  it is a descriptive row picked out after the fact, two of its inputs were chosen
+  on data that includes these years, and 2026 is negative (-0.6%).
+- Predicting the 10:30 direction is closed, as the spec says. What is left is the
+  cost side (Task 1 of the decision-quality plan).
+
+## Training (2016-2023, simulated label)
+
+3,969 ticker-days, penalty 1. Squared error 1767.39 against 1770.48 for predicting
+nothing: the inputs explain about 0.2% of what a trade does.
+
+| Input | trail30 | orb15 | session_move | breadth | equal_weight | chips | bonds | dollar | credit |
+|---|---|---|---|---|---|---|---|---|---|
+| Weight | +0.71 | +0.41 | +0.38 | +0.09 | -0.57 | +0.09 | +0.47 | -0.00 | +0.73 |
+
+| Held-out years 2016-2023 | Excess/trade | t | Days |
+|---|---|---|---|
+| trail30 (today's rule) | +1.9% | +2.36 | 1987 |
+| Model, confident days | +15.9% | +0.98 | 6 |
+| Model, every day | +1.6% | +1.86 | 1990 |
+| Own inputs only, every day | +1.5% | +1.81 | 1989 |
+
+## Exam
+
+Real option prices, 2024-02-01 .. 2026-12-04, 710 usable days; floor t = 2.40. Confident = |prediction| >= 3.4; over 1417 ticker-days the largest was 3.38, the median 1.01.
+
+| Rule | Days | Trades | Excess/trade | t | 2024 | 2025 | 2026 | Net/trade | Net at 3h | Net at h=0 | SPY net | QQQ net | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| trail30 (today's rule) | 710 | 1412 | +2.3% | +1.72 | +3.6 (228) | +2.9 (250) | +0.4 (232) | -1.1% | -2.4% | -0.6% | +0.4% | -2.6% | **descriptive** |
+| Model, confident days | 0 | 0 | - | - | - (0) | - (0) | - (0) | - | - | - | - | - | **NO** |
+| Model, every day | 710 | 1417 | +3.4% | +2.50 | +5.2 (228) | +5.9 (250) | -1.1 (232) | +0.0% | -1.5% | +0.5% | +1.0% | -0.8% | **descriptive** |
+| Own inputs only, every day | 710 | 1417 | +3.3% | +2.53 | +5.8 (228) | +4.7 (250) | -0.6 (232) | -0.0% | -1.5% | +0.4% | +1.1% | -1.0% | **descriptive** |
