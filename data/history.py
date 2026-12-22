@@ -80,14 +80,19 @@ def raw_dir(cache: Path) -> Path:
     return Path(cache) / "raw"
 
 
+def market30_dir(cache: Path) -> Path:
+    """30-minute bars of the wider market's ETFs (analytics/learned_morning.py)."""
+    return Path(cache) / "market30"
+
+
 def premarket_dir(cache: Path) -> Path:
     return Path(cache) / "premarket"
 
 
 def fetch_bars(symbol: str, start: datetime, end: datetime, keys: tuple[str, str],
                http=requests, timeout: float = 60.0, keep=_regular_hours,
-               adjustment: str = "all") -> list[tuple]:
-    """All 1-minute bars in [start, end), following next_page_token, kept to
+               adjustment: str = "all", timeframe: str = "1Min") -> list[tuple]:
+    """All bars in [start, end), following next_page_token, kept to
     regular hours (or whatever `keep` accepts). Rows: (utc datetime, open,
     high, low, close, volume).
     djustment is Alpaca's: "all" (split- and dividend-adjusted, what the
@@ -95,7 +100,7 @@ def fetch_bars(symbol: str, start: datetime, end: datetime, keys: tuple[str, str
     a price picks a listed option strike).
     Raises on any HTTP error - a partial year must not be cached."""
     headers = {"APCA-API-KEY-ID": keys[0], "APCA-API-SECRET-KEY": keys[1]}
-    params = {"timeframe": "1Min", "start": start.isoformat(), "end": end.isoformat(),
+    params = {"timeframe": timeframe, "start": start.isoformat(), "end": end.isoformat(),
               "limit": 10000, "adjustment": adjustment, "feed": "sip"}
     rows = []
     while True:
@@ -139,7 +144,8 @@ def read_year(path: Path) -> list[tuple]:
 
 def update_cache(cache: Path, symbol: str, keys: tuple[str, str], today: date,
                  first_year: int = FIRST_YEAR, http=requests, log=print,
-                 keep=_regular_hours, adjustment: str = "all") -> list[int]:
+                 keep=_regular_hours, adjustment: str = "all",
+                 timeframe: str = "1Min") -> list[int]:
     """Fetches every missing year, and the current year to date. Returns the
     years written."""
     written = []
@@ -150,7 +156,8 @@ def update_cache(cache: Path, symbol: str, keys: tuple[str, str], today: date,
         start = datetime(year, 1, 1, tzinfo=timezone.utc)
         end = (datetime(year + 1, 1, 1, tzinfo=timezone.utc) if year < today.year
                else datetime(today.year, today.month, today.day, tzinfo=timezone.utc))
-        rows = fetch_bars(symbol, start, end, keys, http=http, keep=keep, adjustment=adjustment)
+        rows = fetch_bars(symbol, start, end, keys, http=http, keep=keep, adjustment=adjustment,
+                          timeframe=timeframe)
         write_year(path, rows)
         written.append(year)
         log(f"  {symbol} {year}: {len(rows):,} bars")
