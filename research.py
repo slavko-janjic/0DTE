@@ -31,7 +31,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from analytics import ema_short, fill_gap, intraday_lab, option_replay, option_sim, premarket_lab, session_lab, share_lab
+from analytics import (ema_short, fill_gap, intraday_lab, option_replay, option_sim, premarket_lab,
+                       session_lab, share_lab, strong_morning)
 from paper_trading.costs import round_trip_fees
 from config import database_path, load_settings
 from data import history, option_history
@@ -1349,6 +1350,99 @@ def cmd_emashort(config: dict, fetch: bool, report: str | None) -> None:
         print(f"\nWrote {report}")
 
 
+def cmd_strongmorning(config: dict, report: str | None) -> None:
+    """trail30@10:30 with the three pre-registered filters, on the replay's data."""
+    _, cache = _paths(config)
+    h = json.loads((option_history.options_dir(cache) / SPREADS_FILE).read_text(encoding="utf-8"))["h"]
+    fees = round_trip_fees(1, config.get("costs"))
+    days, full = _replay_sessions(cache)
+    legbars = {t: option_history.load_legbars(cache, t) for t in TICKERS}
+    with_bars = {t: {d for d, legs in legbars[t].items() if any(legs.values())} for t in TICKERS}
+    start = min(with_bars["SPY"] & with_bars["QQQ"])
+    complete = {t: {d for d in days[t] if d >= start} for t in TICKERS}
+    good = {t: {d for d in complete[t]
+                if option_replay.usable(legbars[t].get(d, {}), days[t][d][1], days[t][d][2])}
+            for t in TICKERS}
+    cov = option_replay.coverage(good, complete)
+    if not cov["enough"]:
+        raise SystemExit("COVERAGE CHECK FAILED - no results computed")
+
+    raw_scores = intraday_lab.build_signals_at(full, 60)
+    scores = strong_morning.variants(raw_scores)
+    trades = {m: {} for m in option_replay.STRESS}          # {mult: {(ticker, day): (call, put)}}
+    for ticker, kept in cov["kept"].items():
+        for day in kept:
+            strike = option_replay.nearest_strike(days[ticker][day][2])
+            for mult in option_replay.STRESS:
+                pair = tuple(option_replay.single_trade(
+                    legbars[ticker][day].get((side, strike), {}), side, 60, option_replay.E0,
+                    h[ticker]["1030"] * mult, h[ticker]["exit"] * mult, fees) for side in ("call", "put"))
+                if None not in pair:
+                    trades[mult][(ticker, day)] = pair
+
+    def rows(test: str, mult: int = 1) -> dict:
+        """{(ticker, day): (net, excess over the coin)} of the trades a rule takes."""
+        out = {}
+        for key, (call, put) in trades[mult].items():
+            score = (scores.get(key) or {}).get(test)
+            if score:
+                net = (call if score > 0 else put).ret_pct
+                out[key] = (net, net - (call.ret_pct + put.ret_pct) / 2)
+        return out
+
+    def summary(values: dict, i: int) -> dict:
+        return option_replay.summarize(option_replay.per_day({k: v[i] for k, v in values.items()}))
+
+    # --- the same rules on the simulated label, 2016-2023 (excess only) ---------------------
+    calibration, vix = _load_calibration(cache), history.load_vix(cache)
+    first, last = strong_morning.EARLY_YEARS
+    early_sessions = {t: [s for s in ss if first <= s.day.year <= last] for t, ss in full.items()}
+    labels = intraday_lab.build_labels_at(
+        early_sessions, 60,
+        lambda t, d: calibration["k"][t] * vix[d][0] / 100.0 if d in vix else None,
+        option_replay.E0, calibration["half_spread"], fees=fees)
+    names = (strong_morning.BASE,) + strong_morning.TESTS
+    early = {}
+    for name in names:
+        excess = [d["excess"] for d in session_lab.daily_outcomes(scores, labels, name, 1).values()]
+        early[name] = (_mean(excess), session_lab._t(excess), len(excess))
+
+    base = rows(strong_morning.BASE)
+    years = " | ".join(str(y) for y in option_replay.YEARS)
+    lines = [f"Real option prices, {start} .. {option_replay.END}, {cov['days']} usable days; "
+             f"floor t = {strong_morning.FLOOR:.2f}. trail30 is today's rule.", "",
+             f"| Rule | Days | Trades | Excess/trade | t | {years} | Net/trade | Net at 3h | Net at h=0 | "
+             f"Win % | 2016-2023 simulated excess (t, days) | Verdict |",
+             "|---|---|---|---|---|" + "---|" * len(option_replay.YEARS) + "---|---|---|---|---|---|"]
+    for name in names:
+        r = rows(name)
+        excess, net = summary(r, 1), summary(r, 0)
+        verdict = ("today's rule" if name == strong_morning.BASE else
+                   strong_morning.verdict(excess, net, early[name][0], early[strong_morning.BASE][0]))
+        mean, t, n = early[name]
+        lines.append(f"| {name} | {excess['days']} | {len(r)} | {_pct(excess['mean'])} | {excess['t']:+.2f} | "
+                     f"{_years(excess)} | {_pct(net['mean'])} | {_pct(summary(rows(name, 3), 0)['mean'])} | "
+                     f"{_pct(summary(rows(name, 0), 0)['mean'])} | "
+                     f"{100 * sum(v[0] > 0 for v in r.values()) / len(r):.0f} | "
+                     f"{_pct(mean)} ({t:+.2f}, {n}) | **{verdict}** |")
+    lines += ["", "Descriptive: the trades each filter keeps against the ones it skips (net per trade).", "",
+              "| Rule | Kept | Skipped | Difference t | Kept, SPY | Kept, QQQ |", "|---|---|---|---|---|---|"]
+    for name in strong_morning.TESTS:
+        r = rows(name)
+        kept_days = option_replay.per_day({k: v[0] for k, v in r.items()})
+        skipped = option_replay.per_day({k: v[0] for k, v in base.items() if k not in r})
+        cells = " | ".join(f"{_pct(_mean(v[0] for (t, _), v in r.items() if t == ticker))} "
+                           f"({sum(t == ticker for t, _ in r)})" for ticker in ("SPY", "QQQ"))
+        lines.append(f"| {name} | {_pct(_mean(kept_days.values()))} | {_pct(_mean(skipped.values()))} | "
+                     f"{_fmt(strong_morning.welch(list(kept_days.values()), list(skipped.values())), '+.2f')} | "
+                     f"{cells} |")
+    text = "\n".join(lines)
+    print(text)
+    if report:
+        Path(report).write_text(text + "\n", encoding="utf-8")
+        print(f"\nWrote {report}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1381,6 +1475,8 @@ def main() -> None:
     ema = sub.add_parser("emashort", help="the pre-registered 200-EMA short-0DTE replay")
     ema.add_argument("--fetch", action="store_true", help="top up raw bars and fetch the option bars first")
     ema.add_argument("--report", default=None, help="also write the tables to this file")
+    strong = sub.add_parser("strongmorning", help="the pre-registered strong-morning filters")
+    strong.add_argument("--report")
     labstats = sub.add_parser("labstats", help="what moved the lab's trades")
     labstats.add_argument("--since", default=None, help="first entry date (default: honest-fill cutover)")
     args = parser.parse_args()
@@ -1407,6 +1503,8 @@ def main() -> None:
         cmd_fillgap(config, args.since, not args.no_fetch, args.report)
     elif args.command == "emashort":
         cmd_emashort(config, args.fetch, args.report)
+    elif args.command == "strongmorning":
+        cmd_strongmorning(config, args.report)
     elif args.command == "labstats":
         cmd_labstats(config, args.since)
     elif args.command == "oos":
