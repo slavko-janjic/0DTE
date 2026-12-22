@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import shares_bot
 import single_instance
 
 from analytics import accuracy, premarket_lab
@@ -925,7 +926,27 @@ def manage_untracked_shadow_positions(config: dict, db_path: str) -> None:
             print(f"[{ticker}] untracked shadow exits failed: {exc}")
 
 
+def share_clock(config: dict, now: datetime | None = None) -> shares_bot.Clock:
+    """The market calendar as the shares bot needs it."""
+    tz = ZoneInfo(config["market_hours"].get("timezone", "America/New_York"))
+    now = (now or datetime.now(tz)).astimezone(tz)
+    today = now.date()
+    half_days = frozenset(date.fromisoformat(str(d)) for d in config.get("market_half_days", []))
+    return shares_bot.Clock(today=today, minutes=minutes_since_market_open(config, now),
+                            trading_day=_is_trading_day(config, today), half_day=today in half_days,
+                            previous_session=last_completed_session(config, now), half_days=half_days)
+
+
+def step_share_bots(config: dict, db_path: str) -> None:
+    try:
+        shares_bot.step(config, db_path, share_clock(config))
+    except Exception as exc:
+        print(f"shares bot failed: {exc}")
+
+
 def run_once(config: dict, db_path: str) -> None:
+    step_share_bots(config, db_path)        # first: its checks are timed to the minute
+
     # The VIX complex, market-wide, once per cycle - this is what lets
     # volatility_regime be scored against its own normal instead of a guess.
     try:
@@ -1137,6 +1158,7 @@ def run_loop(config: dict, db_path: str) -> None:
         else:
             print("market closed, sleeping")
             note = "market closed"
+            step_share_bots(config, db_path)    # closes the day's positions at the bell's price
             try:
                 maybe_disarm_day_session(config, db_path)
             except Exception as exc:

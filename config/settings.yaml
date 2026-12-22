@@ -322,6 +322,21 @@ agents:
     risk_per_trade_pct: 5
     daily_loss_limit_pct: 10
 
+# Paper shares bot (added 2026-12-23): the all-day trend rule that came out
+# PROMISING on 11 years of share prices (SIGNAL_RESEARCH.md, "All-day trend bot").
+# The rule itself is fixed in analytics/all_day_shares.py and not tuned here. Its
+# money and trades are its own; it can't reach a broker. $10,000 a position
+# matters: below about $5,200 the $1 minimum fee eats the tested profit.
+share_bots:
+  - name: shares_trend
+    label: All-day trend (shares)
+    about: "Every half hour: holds SPY and QQQ shares, long or short, while the day's move is bigger than normal. Flat by the close."
+    tickers: [SPY, QQQ]
+    starting_balance: 20000
+    position_dollars: 10000
+    fee_per_order: 1.00
+    slippage_bps: 0.25
+
 # The day lab fills became honest. Until then every option price came from
 # Yahoo quotes 15 minutes behind the share price (PR #27, SIGNAL_RESEARCH.md),
 # which flattered follow-the-signal strategies by ~$32 a trade. The lab

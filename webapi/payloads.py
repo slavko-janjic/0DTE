@@ -23,6 +23,7 @@ from paper_trading.engine import (
 from paper_trading.shadow import agent_book, strategy_edge, strategy_scorecard
 from signals import day_setup as day_setup_mod
 from storage import db as storage
+from storage import shares as share_book
 from worker import (
     gate_confidence_for, is_market_open, minutes_since_market_open, minutes_to_market_close,
 )
@@ -986,6 +987,35 @@ def promotion_status(db_path: str, config: dict) -> dict | None:
     }
 
 
+def _share_bot_row(db_path: str, bot: dict, today: date, tz: ZoneInfo) -> dict:
+    """A shares bot (shares_bot.py) as a row of the agents table. Open positions
+    are valued at the worker's latest share price."""
+    rows = share_book.trades(db_path, bot["name"])
+    closed = [r for r in rows if r["status"] == "closed"]
+    pnls = [r["pnl"] for r in closed]
+    start, unrealized = bot["starting_balance"], 0.0
+    held = [r for r in rows if r["status"] == "open"]
+    for r in held:
+        latest = storage.get_latest_signal(db_path, r["ticker"])
+        price = latest["spot_price"] if latest and latest["spot_price"] else r["entry_price"]
+        unrealized += r["side"] * r["shares"] * (price - r["entry_price"])
+    equity = start + sum(pnls) + unrealized
+    return {
+        "name": bot["name"], "label": bot.get("label", bot["name"]), "follows": "shares, not options",
+        "about": bot.get("about"), "starting_balance": start, "equity": _num(equity),
+        "cash": _num(start + sum(pnls) - sum(r["shares"] * r["entry_price"] for r in held)),
+        "realized": _num(sum(pnls)), "return_pct": _num((equity / start - 1) * 100),
+        "today": _num(sum(r["pnl"] for r in closed
+                          if datetime.fromisoformat(r["exit_time"]).astimezone(tz).date() == today)),
+        "trades": len(pnls),
+        "win_rate_pct": _num(sum(p > 0 for p in pnls) / len(pnls) * 100) if pnls else None,
+        "avg_pnl": _num(sum(pnls) / len(pnls)) if pnls else None,
+        "open": [{"ticker": r["ticker"], "shares": r["shares"], "side": "long" if r["side"] > 0 else "short"}
+                 for r in held],
+        "since": rows[0]["day"] if rows else None,
+    }
+
+
 def agents_payload(db_path: str, config: dict) -> dict:
     """Each agent's own book (config `agents`) - balance, P&L, record, what it
     holds - plus the real autopilot's auto trades over the same stretch (from
@@ -1027,6 +1057,7 @@ def agents_payload(db_path: str, config: dict) -> dict:
             "since": _iso(datetime.fromisoformat(rows[0]["entry_time"]).astimezone(tz).date())
                      if rows else None,
         })
+    agents += [_share_bot_row(db_path, bot, today, tz) for bot in config.get("share_bots") or []]
     from webapi.benchmarks import benchmarks
     for agent in agents:
         start = date.fromisoformat(agent["since"]) if agent.get("since") else None
