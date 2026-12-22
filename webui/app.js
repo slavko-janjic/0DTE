@@ -1145,7 +1145,8 @@
     var rows = p.agents.map(function (agent) {
       var sub = [agent.follows];
       agent.open.forEach(function (o) {
-        sub.push('holds ' + o.contracts + '× ' + o.ticker + ' ' + o.strike + ' ' + o.option_type);
+        sub.push(o.side ? (o.side === 'long' ? 'long ' : 'short ') + o.shares + ' ' + o.ticker + ' shares'
+          : 'holds ' + o.contracts + '× ' + o.ticker + ' ' + o.strike + ' ' + o.option_type);
       });
       return '<tr><td class="tkcell">' + A.escapeHtml(agent.label) +
           '<div class="sub">' + A.escapeHtml(sub.join(' · ')) + '</div>' +

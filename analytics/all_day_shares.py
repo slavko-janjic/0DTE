@@ -39,7 +39,7 @@ class Day:
         return sum(t.gross - 2 * bps / 10_000 for t in self.trades)
 
 
-def _series(session) -> tuple[list, list]:
+def known_prices(session) -> tuple[list, list]:
     """(price, vwap) known at minutes 0..390; a missing bar keeps the last price."""
     price, vwap = [session.bars[0].open], [session.bars[0].open]
     last, value, volume = price[0], 0.0, 0.0
@@ -80,7 +80,7 @@ def replay(sessions: list, step: int = STEP) -> list[Day]:
         if not session.complete():
             previous_close = session.last_close()
             continue
-        price, vwap = _series(session)
+        price, vwap = known_prices(session)
         open_ = price[0]
         if len(moves) == LOOKBACK and previous_close:
             high, low = max(open_, previous_close), min(open_, previous_close)
