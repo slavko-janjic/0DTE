@@ -31,8 +31,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from analytics import (ema_short, fill_gap, intraday_lab, option_replay, option_sim, premarket_lab,
-                       session_lab, share_lab, strong_morning)
+from analytics import (ema_short, fill_gap, intraday_lab, learned_morning, option_replay, option_sim,
+                       premarket_lab, session_lab, share_lab, strong_morning)
 from paper_trading.costs import round_trip_fees
 from config import database_path, load_settings
 from data import history, option_history
@@ -1350,9 +1350,10 @@ def cmd_emashort(config: dict, fetch: bool, report: str | None) -> None:
         print(f"\nWrote {report}")
 
 
-def cmd_strongmorning(config: dict, report: str | None) -> None:
-    """trail30@10:30 with the three pre-registered filters, on the replay's data."""
-    _, cache = _paths(config)
+def _replay_1030(config: dict, cache: Path) -> tuple[dict, dict, dict, date]:
+    """({mult: {(ticker, day): (call, put)}} bought at 10:30 with today's exits on
+    real prices, full adjusted sessions, coverage, first day). The coverage check
+    stops the run before any result."""
     h = json.loads((option_history.options_dir(cache) / SPREADS_FILE).read_text(encoding="utf-8"))["h"]
     fees = round_trip_fees(1, config.get("costs"))
     days, full = _replay_sessions(cache)
@@ -1367,8 +1368,6 @@ def cmd_strongmorning(config: dict, report: str | None) -> None:
     if not cov["enough"]:
         raise SystemExit("COVERAGE CHECK FAILED - no results computed")
 
-    raw_scores = intraday_lab.build_signals_at(full, 60)
-    scores = strong_morning.variants(raw_scores)
     trades = {m: {} for m in option_replay.STRESS}          # {mult: {(ticker, day): (call, put)}}
     for ticker, kept in cov["kept"].items():
         for day in kept:
@@ -1379,6 +1378,16 @@ def cmd_strongmorning(config: dict, report: str | None) -> None:
                     h[ticker]["1030"] * mult, h[ticker]["exit"] * mult, fees) for side in ("call", "put"))
                 if None not in pair:
                     trades[mult][(ticker, day)] = pair
+    return trades, full, cov, start
+
+
+def cmd_strongmorning(config: dict, report: str | None) -> None:
+    """trail30@10:30 with the three pre-registered filters, on the replay's data."""
+    _, cache = _paths(config)
+    trades, full, cov, start = _replay_1030(config, cache)
+    fees = round_trip_fees(1, config.get("costs"))
+    raw_scores = intraday_lab.build_signals_at(full, 60)
+    scores = strong_morning.variants(raw_scores)
 
     def rows(test: str, mult: int = 1) -> dict:
         """{(ticker, day): (net, excess over the coin)} of the trades a rule takes."""
@@ -1443,6 +1452,94 @@ def cmd_strongmorning(config: dict, report: str | None) -> None:
         print(f"\nWrote {report}")
 
 
+MODEL_FILE = Path(__file__).parent / "analytics" / "learned_morning_model.json"
+
+
+def _learned_inputs(full: dict, cache: Path) -> dict:
+    """{(ticker, day): the model's nine inputs at 10:30}, days with all nine."""
+    days = [s.day for s in full["SPY"] if s.complete()]
+    spy = {}
+    for s in full["SPY"]:
+        price = option_sim.spot_at(s.path(), 60) if s.complete() else None
+        if price:
+            spy[s.day] = price / s.bars[0].open - 1
+    moves = {}
+    for symbol in learned_morning.SYMBOLS:
+        bars = history.load_bars(history.market30_dir(cache), symbol)
+        if not bars:
+            raise SystemExit(f"No {symbol} bars - run: python research.py learnedmorning fetch")
+        moves[symbol] = learned_morning.moves_since_open(bars)
+    market = learned_morning.market_inputs(moves, spy, days)
+    out = {}
+    for (ticker, day), own in intraday_lab.build_signals_at(full, 60).items():
+        x = learned_morning.input_row(own, market.get(day))
+        if x is not None:
+            out[(ticker, day)] = x
+    return out
+
+
+def _learned_fetch(config: dict) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    db, cache = _paths(config)
+    keys, target = history.load_keys(Path(db).parent), history.market30_dir(cache)
+    with ThreadPoolExecutor(2) as pool:         # 4 ran into Alpaca's rate limit
+        list(pool.map(lambda s: history.update_cache(target, s, keys, date.today(), timeframe="30Min"),
+                      learned_morning.SYMBOLS))
+
+
+def _learned_train(config: dict) -> None:
+    """Fits on 2016-2023 (simulated label) and saves the model. Never reads an
+    option price or a session after 2023."""
+    _, cache = _paths(config)
+    last = learned_morning.TRAIN_YEARS[-1]
+    full = {t: [s for s in session_lab.sessions_from_bars(history.load_bars(cache, t)) if s.day.year <= last]
+            for t in TICKERS}
+    calibration, vix = _load_calibration(cache), history.load_vix(cache)
+    labels = intraday_lab.build_labels_at(
+        full, 60, lambda t, d: calibration["k"][t] * vix[d][0] / 100.0 if d in vix else None,
+        option_replay.E0, calibration["half_spread"], fees=round_trip_fees(1, config.get("costs")))
+    inputs = _learned_inputs(full, cache)
+    rows = [learned_morning.Row(t, d, x, (labels[(t, d)]["call"] - labels[(t, d)]["put"]) / 2)
+            for (t, d), x in sorted(inputs.items(), key=lambda i: (i[0][1], i[0][0])) if (t, d) in labels]
+    own = slice(0, len(learned_morning.OWN))
+    model, small = learned_morning.fit(rows), learned_morning.fit(rows, own)
+
+    def excess(scores: dict) -> tuple:
+        """(mean, t, days) of following a score, one value a day."""
+        r = {(r.ticker, r.day): (r.y if scores[(r.ticker, r.day)] > 0 else -r.y)
+             for r in rows if scores[(r.ticker, r.day)]}
+        daily = list(option_replay.per_day(r).values())
+        return _mean(daily), session_lab._t(daily), len(daily)
+
+    held_out = learned_morning.out_of_year(rows, model["penalty"])
+    checks = {"trail30": excess({(r.ticker, r.day): r.x[0] for r in rows}),
+              "model, confident days": excess({k: learned_morning.decide(p) for k, p in held_out.items()}),
+              "model, every day": excess(held_out),
+              "own inputs only, every day": excess(learned_morning.out_of_year(rows, small["penalty"], own))}
+    MODEL_FILE.write_text(json.dumps({
+        "inputs": learned_morning.INPUTS, "penalty": model["penalty"], "weights": model["weights"],
+        "own_penalty": small["penalty"], "own_weights": small["weights"],
+        "trained_on": [rows[0].day.isoformat(), rows[-1].day.isoformat()], "rows": len(rows),
+        "early": checks["model, confident days"][0], "early_trail30": checks["trail30"][0]}, indent=2) + "\n",
+        encoding="utf-8")
+    print(f"{len(rows)} ticker-days, {rows[0].day} .. {rows[-1].day}; penalty {model['penalty']}")
+    print("squared error by penalty (predicting nothing = %.2f): " % model["nothing"]
+          + ", ".join(f"{k}: {v:.2f}" for k, v in model["errors"].items()))
+    print("weights: " + ", ".join(f"{n} {w:+.2f}" for n, w in zip(learned_morning.INPUTS, model["weights"])))
+    for name, (mean, t, n) in checks.items():
+        print(f"2016-2023, held-out year, {name}: excess {_pct(mean)} (t {t:+.2f}, {n} days)")
+    print(f"Saved {MODEL_FILE}")
+
+
+def cmd_learnedmorning(config: dict, step: str, report: str | None) -> None:
+    if step == "fetch":
+        _learned_fetch(config)
+    elif step == "train":
+        _learned_train(config)
+    else:
+        _learned_exam(config, report)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1477,6 +1574,9 @@ def main() -> None:
     ema.add_argument("--report", default=None, help="also write the tables to this file")
     strong = sub.add_parser("strongmorning", help="the pre-registered strong-morning filters")
     strong.add_argument("--report")
+    learned = sub.add_parser("learnedmorning", help="the pre-registered 10:30 model with market inputs")
+    learned.add_argument("step", choices=("fetch", "train", "exam"))
+    learned.add_argument("--report")
     labstats = sub.add_parser("labstats", help="what moved the lab's trades")
     labstats.add_argument("--since", default=None, help="first entry date (default: honest-fill cutover)")
     args = parser.parse_args()
@@ -1505,6 +1605,8 @@ def main() -> None:
         cmd_emashort(config, args.fetch, args.report)
     elif args.command == "strongmorning":
         cmd_strongmorning(config, args.report)
+    elif args.command == "learnedmorning":
+        cmd_learnedmorning(config, args.step, args.report)
     elif args.command == "labstats":
         cmd_labstats(config, args.since)
     elif args.command == "oos":

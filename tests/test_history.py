@@ -110,3 +110,10 @@ def test_keys_from_file_or_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("ALPACA_KEY_ID", "env-a")
     monkeypatch.setenv("ALPACA_SECRET_KEY", "env-b")
     assert history.load_keys(tmp_path) == ("env-a", "env-b")
+
+
+def test_coarser_bars_can_be_requested():
+    http = FakeHttp([FakeResponse({"bars": [], "next_page_token": None})])
+    history.fetch_bars("RSP", datetime(2024, 1, 1, tzinfo=timezone.utc),
+                       datetime(2025, 1, 1, tzinfo=timezone.utc), ("k", "s"), http=http, timeframe="30Min")
+    assert http.calls[0]["timeframe"] == "30Min"
