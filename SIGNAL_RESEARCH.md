@@ -901,3 +901,75 @@ Real option prices, 2024-02-01 .. 2026-12-04, 710 usable days; floor t = 2.40. C
 | Model, confident days | 0 | 0 | - | - | - (0) | - (0) | - (0) | - | - | - | - | - | **NO** |
 | Model, every day | 710 | 1417 | +3.4% | +2.50 | +5.2 (228) | +5.9 (250) | -1.1 (232) | +0.0% | -1.5% | +0.5% | +1.0% | -0.8% | **descriptive** |
 | Own inputs only, every day | 710 | 1417 | +3.3% | +2.53 | +5.8 (228) | +4.7 (250) | -0.6 (232) | -0.0% | -1.5% | +0.4% | +1.1% | -1.0% | **descriptive** |
+
+---
+
+# All-day trend bot on SPY and QQQ shares - 2026-12-22
+
+Does following a move that leaves the day's normal range pay on the share itself,
+checked every half hour? Rules committed before anything was computed
+(`docs/superpowers/specs/2026-12-22-all-day-shares-design.md`). Tool:
+`python research.py alldayshares`.
+
+## Verdict
+
+**PROMISING: positive after costs over 11 years and since the rule was published,
+but short of a PASS (t 1.97 against 2.0, and -0.05 bp a day at the stress cost).**
+
+- **The direction is real before costs**: +3.86 bp a day, t 4.53, positive in all
+  four periods. It is the strongest gross result in this file.
+- **Costs take more than half of it.** At $10,000 a position (1.25 bp a side) +1.69
+  bp a day is left; at $5,000 (2.25 bp) nothing is.
+- **Since publication it is weaker**: +0.92 bp a day, t 0.51. That is positive, and
+  also what luck alone could easily give.
+- **It is QQQ, not SPY**: QQQ +3.11 bp (t 2.98), SPY +0.31 (t 0.39). Dropping SPY
+  now would be picking the winner after the fact, so the verdict keeps both.
+- **It lives on a few big days.** Summed, the net is +46% over 11 years, 22 points
+  of it from 2018; without the ten best days it is +13%. Three of eleven years lost.
+- **Not a replacement for holding the shares**: +4.1% a year against +17.2%, with a
+  deepest fall of 12% against 31%. Its case is smaller falls and profits both ways.
+- **More checks make it worse**: every 5 minutes doubles the trades, lowers the
+  gross and loses money net (-1.76 bp a day).
+
+Checked by a second implementation in pandas that shares no code with
+`analytics/all_day_shares.py`: same 2,732 days, means and t-stats to two decimals.
+
+## Full tables
+
+SPY and QQQ shares, 2016-01-25 .. 2026-12-04, 2732 days (645 after publication). bp of the position a day, net of 1.25 bp a side unless noted; t in brackets.
+
+**Verdict: PROMISING**
+
+| Cost a side | Whole window | After publication |
+|---|---|---|
+| 0.0 bp | +3.86 (+4.53) | +3.09 (+1.71) |
+| 0.6 bp | +2.81 (+3.30) | +2.05 (+1.14) |
+| 1.25 bp | +1.69 (+1.97) | +0.92 (+0.51) |
+| 2.25 bp | -0.05 (-0.06) | -0.81 (-0.45) |
+
+| Descriptive | Whole window | 2016-2018 | 2019-2021 | 2022-2024 | 2025-now |
+|---|---|---|---|---|---|
+| Bot, SPY + QQQ, net | +1.69 (+1.97) | +1.89 (+1.23) | +0.68 (+0.43) | +3.25 (+1.95) | +0.51 (+0.23) |
+| Bot, before costs | +3.86 (+4.53) | +4.12 (+2.68) | +2.70 (+1.71) | +5.51 (+3.32) | +2.70 (+1.21) |
+| Bot, SPY, net | +0.31 (+0.39) | +0.03 (+0.02) | -0.11 (-0.07) | +2.20 (+1.38) | -1.55 (-0.83) |
+| Bot, QQQ, net | +3.11 (+2.98) | +3.91 (+2.11) | +1.48 (+0.77) | +4.30 (+2.15) | +2.56 (+0.91) |
+| Long side, net | +0.98 (+1.84) | +0.52 (+0.57) | +0.81 (+0.92) | +2.39 (+2.16) | -0.22 (-0.14) |
+| Short side, net | +0.70 (+1.05) | +1.37 (+1.09) | -0.12 (-0.09) | +0.86 (+0.68) | +0.73 (+0.45) |
+| Checking every 5 minutes, net | -1.76 (-1.93) | -1.03 (-0.68) | -3.90 (-2.24) | +0.35 (+0.20) | -2.81 (-1.13) |
+| Checking every 5 minutes, before costs | +2.70 (+3.00) | +3.54 (+2.34) | +0.33 (+0.19) | +5.01 (+2.91) | +1.49 (+0.60) |
+| Buy the open, sell the close (no costs) | +2.44 (+1.33) | +0.99 (+0.35) | +5.28 (+1.53) | +2.31 (+0.60) | +0.39 (+0.08) |
+
+| Trades | A day per ticker | Days with none | Win rate | Average win | Average loss |
+|---|---|---|---|---|---|
+| Every 30 minutes | 0.87 | 41% | 37% | +0.46% | -0.24% |
+| Every 5 minutes | 1.78 | 33% | 22% | +0.43% | -0.14% |
+
+| $10,000, compounded | A year | Volatility a year | Sharpe | Deepest fall | Worst day |
+|---|---|---|---|---|---|
+| Bot, net | +4.1% | 7.1% | +0.60 | -12.1% | -5.7% |
+| Bot after publication, net | +2.1% | 7.3% | +0.32 | -12.1% | -1.4% |
+| Buy and hold | +17.2% | 19.8% | +0.90 | -30.9% | -12.1% |
+| Buy and hold after publication | +16.4% | 19.1% | +0.89 | -20.7% | -6.0% |
+
+Net by year, summed (%): 2016 -5.9, 2017 -2.5, 2018 +22.4, 2019 -2.2, 2020 +1.6,
+2021 +5.7, 2022 +11.0, 2023 +8.7, 2024 +4.7, 2025 +0.3, 2026 +2.1.
