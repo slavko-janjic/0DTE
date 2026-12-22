@@ -934,6 +934,14 @@ but short of a PASS (t 1.97 against 2.0, and -0.05 bp a day at the stress cost).
 Checked by a second implementation in pandas that shares no code with
 `analytics/all_day_shares.py`: same 2,732 days, means and t-stats to two decimals.
 
+**Correction, 2026-12-23: half days were counted as full days.** Shares keep trading
+after a 13:00 close, so the complete-session check (300 bars, one of them late) let
+about 20 early-close days through. With them cut at 13:00 and left out (2,711 days):
+net +1.59 bp a day (t 1.85), after publication +0.75 (t 0.41), at 2.25 bp a side
+-0.16. The verdict stays PROMISING. The tables below are the original run. The same
+check is used by the other studies here, which therefore include two or three such
+days a year; they haven't been rerun. The paper bot sits half days out.
+
 ## Full tables
 
 SPY and QQQ shares, 2016-01-25 .. 2026-12-04, 2732 days (645 after publication). bp of the position a day, net of 1.25 bp a side unless noted; t in brackets.
