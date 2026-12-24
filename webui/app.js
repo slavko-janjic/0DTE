@@ -9,14 +9,19 @@
 
   var A = window.API;
   var POLL_MS = 12000;
+  var ET = 'America/New_York';
   var SLOW_POLL_MS = 60000;   // the fallback cadence once the SSE stream is live
 
   var state = {
-    page: 'signals',
+    page: 'home',
     ticker: null,
-    // Lab / Trades / Autopilot follow the selected ticker ('ticker') or show
-    // every ticker ('all'). Signals, Cost and Tuning are always per-ticker.
-    scope: 'ticker',
+    // Lab / Trades / Autopilot show every ticker ('all') or the selected one
+    // ('ticker'). Signals, Cost and Tuning are always per-ticker.
+    scope: 'all',
+    tickers: [],
+    botsPage: 'autopilot',     // the Bots view last looked at
+    homeSort: 'return_pct',
+    allRows: {},               // long tables shown in full
     labEra: 'honest',     // 'honest' (since the fill fix) | 'delayed' (before it)
     range: 'session',
     calendar: { year: null, month: null },
@@ -83,12 +88,52 @@
 
   /* ---- routing ------------------------------------------------------- */
 
+  var TITLES = {
+    home: 'Home', trades: 'Trades', autopilot: 'Bots', rulebots: 'Bots', agents: 'Bots', market: 'Market',
+    signals: 'Signals', lab: 'Lab', cost: 'Cost', tuning: 'Tuning', more: 'More'
+  };
+  var BOTS_PAGES = ['autopilot', 'rulebots', 'agents'];     // one tab, three views
+  var RESEARCH_PAGES = ['signals', 'lab', 'cost', 'tuning'];
+  var SCOPED_PAGES = ['trades', 'autopilot', 'lab'];        // one ticker or all of them
+  var TICKER_PAGES = ['signals', 'cost', 'tuning'];         // always one ticker
+
+  function isPage(page) { return page === 'bots' || Object.prototype.hasOwnProperty.call(TITLES, page); }
+
   function showPage(page, skipLoad) {
+    if (page === 'bots') { page = state.botsPage; }
+    if (BOTS_PAGES.indexOf(page) >= 0) { state.botsPage = page; }
     state.page = page;
-    qa('#nav a').forEach(function (a) { a.classList.toggle('on', a.dataset.p === page); });
+    var tab = BOTS_PAGES.indexOf(page) >= 0 ? 'bots' : page;
+    qa('#nav a').forEach(function (a) {
+      // a phone has no Research links, so "More" stands in for them there
+      var on = a.dataset.p === tab || (a.dataset.p === 'more' && RESEARCH_PAGES.indexOf(page) >= 0);
+      a.classList.toggle('on', on);
+      if (a.dataset.p === tab) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); }
+    });
     qa('.page').forEach(function (section) { section.hidden = section.dataset.page !== page; });
-    try { localStorage.setItem('0dte-page', page); } catch (e) { /* ignore */ }
+    $('bots-nav').hidden = tab !== 'bots';
+    qa('#bots-nav button').forEach(function (b) { b.classList.toggle('on', b.dataset.go === page); });
+    $('page-title').textContent = TITLES[page];
+    renderStrip();
+    // per tab, so a reload stays put but opening the app starts at Home
+    try {
+      sessionStorage.setItem('0dte-page', page);
+      localStorage.setItem('0dte-bots', state.botsPage);
+    } catch (e) { /* ignore */ }
     if (!skipLoad) { loadPage(); }
+  }
+
+  /* A page the user opened: it gets its own address, so Back returns to the last one. */
+  function openPage(page) {
+    showPage(page);
+    if (window.location.hash !== '#' + state.page) { history.pushState(null, '', '#' + state.page); }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  /* Links and buttons that open another page: data-go, optionally on one agent. */
+  function goTo(link) {
+    if (link.dataset.pick) { state.agentFilter = link.dataset.pick; }
+    openPage(link.dataset.go);
   }
 
   /* ---- ticker scope (Lab / Trades / Autopilot) ----------------------- */
@@ -101,66 +146,81 @@
     return ticker ? '?ticker=' + encodeURIComponent(ticker) : '';
   }
 
-  function renderScope() {
-    var ticker = state.ticker || '—';
-    qa('.pills.scope').forEach(function (pills) {
-      pills.innerHTML =
-        '<button data-scope="ticker" class="' + (state.scope === 'ticker' ? 'on' : '') + '">' +
-          A.escapeHtml(ticker) + '</button>' +
-        '<button data-scope="all" class="' + (state.scope === 'all' ? 'on' : '') + '">All tickers</button>';
-    });
-    qa('.scopename').forEach(function (node) { node.textContent = scopedTicker() || 'all tickers'; });
-  }
-
   function setScope(scope) {
     state.scope = scope === 'all' ? 'all' : 'ticker';
     try { localStorage.setItem('0dte-scope', state.scope); } catch (e) { /* ignore */ }
-    renderScope();
+    renderStrip();
     loadPage();
   }
 
   function loadPage() {
-    if (state.page === 'signals') { loadSignal(); loadHistory(); }
+    if (state.page === 'home') { loadHome(); }
+    else if (state.page === 'signals') { loadSignal(); loadHistory(); }
     else if (state.page === 'market') { loadMarket(); }
     else if (state.page === 'agents') { loadLlmAgents(); }
     else if (state.page === 'lab') { loadLab(); }
     else if (state.page === 'cost') { loadCost(); }
-    else if (state.page === 'trades') { loadPositions(); loadTradeHistory(); loadCalendar(); }
-    else if (state.page === 'autopilot') { loadAutopilot(); }
+    else if (state.page === 'trades') { loadSignal(); loadPositions(); loadTradeHistory(); loadCalendar(); }
+    else if (state.page === 'autopilot' || state.page === 'rulebots') { loadAutopilot(); }
     else if (state.page === 'tuning') { loadCalibration(); }
   }
 
   /* ---- header: strip, clock, rail, worker health --------------------- */
 
-  function renderStrip(tickers) {
+  /* The ticker picker: only on pages where it changes something, with "All"
+     where the page can show every ticker at once. */
+  function renderStrip() {
+    var scoped = SCOPED_PAGES.indexOf(state.page) >= 0;
     var strip = $('senti');
-    // a remembered ticker that's no longer tracked (e.g. NVDA, dropped 2026-10-20)
-    // falls back to the first one instead of asking the API for it
-    var tracked = tickers.some(function (row) { return row.ticker === state.ticker; });
-    if ((!state.ticker || !tracked) && tickers.length) { selectTicker(tickers[0].ticker, !state.ticker); }
-    strip.innerHTML = tickers.map(function (row) {
-      var tone = row.tone === 'up' ? 'up' : (row.tone === 'down' ? 'down' : '');
-      return '<button class="senti ' + tone + (row.ticker === state.ticker ? ' sel' : '') +
-        '" data-tk="' + A.escapeHtml(row.ticker) + '">' +
-        '<span class="t">' + A.escapeHtml(row.ticker) + '</span>' +
-        '<span class="v num">' + (A.isNum(row.confidence) ? A.pct(row.confidence) : '—') + '</span></button>';
-    }).join('');
+    strip.hidden = !scoped && TICKER_PAGES.indexOf(state.page) < 0;
+    function chip(attrs, label, on) {
+      return '<button class="senti' + (on ? ' sel' : '') + '" aria-pressed="' + on + '" ' + attrs + '>' +
+        A.escapeHtml(label) + '</button>';
+    }
+    strip.innerHTML = (scoped ? chip('data-scope="all"', 'All', state.scope === 'all') : '') +
+      state.tickers.map(function (ticker) {
+        return chip('data-tk="' + A.escapeHtml(ticker) + '"', ticker,
+          ticker === state.ticker && !(scoped && state.scope === 'all'));
+      }).join('');
+    qa('.scopename').forEach(function (node) { node.textContent = scopedTicker() || 'all tickers'; });
   }
 
-  function renderWallets(wallet, autopilot) {
-    function tiles(extra) {
-      return '<div class="stat"><div class="n num">' + A.money(wallet.balance) + '</div><div class="l">Balance</div></div>' +
-        '<div class="stat"><div class="n num ' + A.tone(wallet.realized_today) + '">' + A.signedMoney(wallet.realized_today) + '</div><div class="l">Today</div></div>' +
-        extra +
-        '<div class="stat"><div class="n num">' + A.money(wallet.open_exposure) + '</div><div class="l">Open exposure</div></div>';
+  function setTickers(rows) {
+    var names = rows.map(function (row) { return row.ticker; });
+    if (names.join() !== state.tickers.join()) {
+      state.tickers = names;
+      $('pt-ticker').innerHTML = names.map(function (ticker) {
+        return '<option>' + A.escapeHtml(ticker) + '</option>';
+      }).join('');
     }
-    var total = '<div class="stat"><div class="n num ' + A.tone(wallet.realized_total) + '">' +
-      A.signedMoney(wallet.realized_total) + '</div><div class="l">Total P&amp;L</div></div>';
-    var auto = '<div class="stat"><div class="n num ' + A.tone(autopilot.pnl_today) + '">' +
-      A.signedMoney(autopilot.pnl_today) + '</div><div class="l">Auto P&amp;L today</div></div>';
-    $('wallet-signals').innerHTML = tiles(total);
-    $('wallet-trades').innerHTML = tiles(total);
-    $('wallet-auto').innerHTML = tiles(auto);
+    // a remembered ticker that's no longer tracked (e.g. NVDA, dropped 2026-10-20)
+    // falls back to the first one instead of asking the API for it
+    if (names.indexOf(state.ticker) < 0 && names.length) { selectTicker(names[0], !state.ticker); }
+    $('pt-ticker').value = state.ticker || '';
+    renderStrip();
+  }
+
+  function stat(value, label, tone) {
+    return '<div class="stat"><div class="n num ' + (tone || '') + '">' + value + '</div><div class="l">' + label + '</div></div>';
+  }
+
+  function renderWallets(wallet) {
+    $('wallet-trades').innerHTML =
+      stat(A.money(wallet.balance), 'Balance') +
+      stat(A.signedMoney(wallet.realized_today), 'Today', A.tone(wallet.realized_today)) +
+      stat(A.signedMoney(wallet.realized_total), 'All time', A.tone(wallet.realized_total)) +
+      stat(A.money(wallet.open_exposure), 'In open trades');
+  }
+
+  /* "opens 15:30 your time", in the clock of whoever is looking. */
+  function opensText(market) {
+    if (!market.next_open) { return ''; }
+    var open = new Date(market.next_open), close = new Date(market.next_close), now = new Date();
+    var clock = function (d) { return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); };
+    var sameDay = open.toDateString() === now.toDateString();
+    var local = open.toLocaleTimeString('en-GB') === open.toLocaleTimeString('en-GB', { timeZone: ET });
+    return 'opens ' + (sameDay ? '' : open.toLocaleDateString('en-US', { weekday: 'short' }) + ' ') + clock(open) +
+      (local ? '' : ' your time') + (close - open < 6 * 3600 * 1000 ? ', early close ' + clock(close) : '');
   }
 
   function renderHealth(worker, autopilot, market) {
@@ -175,18 +235,20 @@
     var sysdown = $('sysdown');
     sysdown.innerHTML = rows.join('');
     sysdown.hidden = rows.length === 0;
-    q('#nav a[data-p="signals"]').classList.toggle('alert', down);
-    q('#nav a[data-p="autopilot"]').classList.toggle('alert', autopilot.mode === 'off');
+    q('#nav a[data-p="home"]').classList.toggle('alert', down);
+    q('#nav a[data-p="bots"]').classList.toggle('alert', autopilot.mode === 'off');
 
     var badge = $('nav-ap-badge');
     badge.hidden = !autopilot.trades_today;
     badge.textContent = autopilot.trades_today || '';
+    badge.title = 'autopilot trades today';
 
     $('rail-fill').style.width = (market.progress * 100).toFixed(2) + '%';
     $('rail-fill').className = market.urgency === 'calm' ? '' : market.urgency;
     $('rail').title = market.label;
-    $('clock').innerHTML = '<span class="dot ' + (down ? 'off' : (market.open ? 'ok' : 'warn')) + '"></span>' +
-      A.escapeHtml(market.open ? market.now_et + ' ET · ' + market.label : 'Market closed');
+    $('clock').innerHTML = '<span class="dot ' + (down ? 'off' : (market.open ? 'ok' : 'warn')) + '"></span><span>' +
+      (market.open ? 'Market open · ' + A.escapeHtml(market.label)
+        : '<span class="p-hide">Market closed</span><span class="p-only">Closed</span> · ' + A.escapeHtml(opensText(market))) + '</span>';
   }
 
   /* hand-maintained catalyst / holiday calendars running out (warn) or
@@ -205,13 +267,17 @@
 
   function loadOverview() {
     return A.get('/api/overview').then(function (data) {
-      renderStrip(data.tickers);
-      renderWallets(data.wallet, data.autopilot);
+      state.market = data.market;
+      state.overview = data;
+      setTickers(data.tickers);
+      renderWallets(data.wallet);
+      renderAccount();
       renderHealth(data.worker, data.autopilot, data.market);
       renderCalendar(data.calendar);
       state.autopilotMode = data.autopilot.mode;
       state.balance = data.wallet.balance;
       state.startingBalance = data.wallet.starting_balance;
+      renderBuyState();
       checkAlerts(data.autopilot);
     }).catch(function (error) {
       $('clock').innerHTML = '<span class="dot off"></span>API unreachable';
@@ -219,14 +285,96 @@
     });
   }
 
+  /* ---- home ------------------------------------------------------------ */
+
+  var MODE_TEXT = { off: 'Off', day: 'On for one day', continuous: 'On every day' };
+  var COIN = '<svg class="tface" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7.5v9M9.5 9.5h4a1.5 1.5 0 010 3h-3a1.5 1.5 0 000 3h4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+  var ROBOT = '<svg class="tface" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="8" width="16" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 8V4M9 13.5h.01M15 13.5h.01" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>';
+
+  /* "NKE 2026-12-18 34C × 1" -> "NKE 34 call, Dec 18 × 1" */
+  function plainInstrument(text) {
+    return String(text || '').replace(/^(\S+) (\d{4})-(\d\d)-(\d\d) ([\d.]+)([CP])/, function (_, sym, y, m, d, strike, side) {
+      var month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m) - 1];
+      return sym + ' ' + strike + (side === 'C' ? ' call, ' : ' put, ') + month + ' ' + Number(d);
+    });
+  }
+
+  /* The account card needs both the overview (balance) and the home payload
+     (which day the result is for); whichever arrives last completes it. */
+  function renderAccount() {
+    var home = state.home, over = state.overview;
+    if (!home || !over) { return; }
+    var wallet = over.wallet, pilot = over.autopilot;
+    $('home-balance').textContent = A.money(wallet.balance);
+    $('home-account').innerHTML =
+      stat(A.signedMoney(home.account.day_pnl), A.escapeHtml(home.day.label), A.tone(home.account.day_pnl)) +
+      stat(A.signedMoney(wallet.realized_total), 'All time', A.tone(wallet.realized_total)) +
+      stat(A.money(wallet.open_exposure), 'In open trades');
+    $('home-autopilot').innerHTML = '<span><b>Autopilot</b> · ' + (MODE_TEXT[pilot.mode] || pilot.mode) +
+      ' · <span class="num ' + A.tone(home.account.autopilot_day_pnl) + '">' + A.signedMoney(home.account.autopilot_day_pnl) +
+      '</span> ' + (home.day.is_today ? 'today' : 'on ' + A.escapeHtml(home.day.label)) + '</span><span aria-hidden="true">›</span>';
+  }
+
+  function renderHomeOpen(rows) {
+    $('home-open-sub').textContent = rows.length ? 'every account' : '';
+    $('home-open').innerHTML = rows.length
+      ? '<ul class="openlist">' + rows.map(function (row) {
+          return '<li><a href="#' + row.page + '" data-go="' + row.page + '"><span class="o-what">' + A.escapeHtml(plainInstrument(row.what)) +
+            '<span class="sub">' + A.escapeHtml(row.owner) + '</span></span><span class="o-pnl num"><b class="' + A.tone(row.pnl) + '">' +
+            A.signedMoney(row.pnl) + '</b><span class="sub">' + (A.isNum(row.value) ? 'worth ' + A.money(row.value) : 'no price yet') +
+            '</span></span></a></li>';
+        }).join('') + '</ul>'
+      : '<div class="empty padded">Nothing is open in any account.</div>';
+  }
+
+  function renderHomeBots() {
+    var home = state.home, key = state.homeSort;
+    qa('#home-sort button').forEach(function (b) { b.classList.toggle('on', b.dataset.sort === key); });
+    $('home-sort-day').textContent = home.day.label;
+    var rows = home.bots.slice().sort(function (a, b) {
+      return (A.isNum(b[key]) ? b[key] : -Infinity) - (A.isNum(a[key]) ? a[key] : -Infinity) || 0;
+    });
+    function cell(value, text, label, cls) {
+      return '<td class="num ' + (cls || '') + ' ' + A.tone(value) + '" data-l="' + label + '">' + text + '</td>';
+    }
+    var day = A.escapeHtml(home.day.label);
+    $('home-bots').innerHTML = '<table class="stack bots"><thead><tr><th>Bot</th><th class="num">Return</th><th class="num">vs SPY</th>' +
+      '<th class="num">' + day + '</th><th class="num">Balance</th><th class="num">Trades</th><th class="num">Win rate</th></tr></thead><tbody>' +
+      rows.map(function (bot) {
+        var icon = bot.avatar ? agentFace(bot.avatar, bot.mood, 'tface') : (bot.kind === 'Control' ? COIN : ROBOT);
+        return '<tr' + (bot.kind === 'Control' ? ' class="control"' : '') + '><td class="main"><a class="botlink" href="#' + bot.page + '" data-go="' + bot.page + '"' +
+            (bot.page === 'agents' ? ' data-pick="' + A.escapeHtml(bot.name) + '"' : '') + '>' + icon + '<span><b>' + A.escapeHtml(bot.label) + '</b><span class="sub">' +
+            bot.kind + (bot.open ? ' · ' + bot.open + ' open' : '') + (bot.paused ? ' · paused' : '') + '</span></span></a></td>' +
+          cell(bot.return_pct, A.signedPct(bot.return_pct, 1), 'Return', 'key') +
+          cell(bot.vs_spy_pts, points(bot.vs_spy_pts), 'vs SPY') +
+          cell(bot.day_pnl, A.signedMoney(bot.day_pnl), day) +
+          cell(null, A.money(bot.equity), 'Balance') +
+          cell(null, bot.trades, 'Trades', 'p-hide') +
+          cell(null, A.pct(bot.win_rate_pct), 'Win rate', 'p-hide') + '</tr>';
+      }).join('') + '</tbody></table>';
+  }
+
+  function points(value) {
+    return A.isNum(value) ? (value < 0 ? A.MINUS : '+') + Math.abs(value).toFixed(1) + ' pts' : '—';
+  }
+
+  function loadHome() {
+    return A.get('/api/home').then(function (payload) {
+      state.home = payload;
+      renderAccount();
+      renderHomeOpen(payload.open);
+      renderHomeBots();
+    }).catch(function (error) { fail($('home-bots'), error); });
+  }
+
   /* ---- signals page --------------------------------------------------- */
 
   function selectTicker(ticker, quiet) {
     state.ticker = ticker;
     qa('.tkname').forEach(function (node) { node.textContent = ticker; });
-    qa('#senti .senti').forEach(function (b) { b.classList.toggle('sel', b.dataset.tk === ticker); });
+    $('pt-ticker').value = ticker;
     try { localStorage.setItem('0dte-ticker', ticker); } catch (e) { /* ignore */ }
-    renderScope();
+    renderStrip();
     if (quiet) { return; }
     // the ticker is a global context: whichever page is open reloads for it
     loadPage();
@@ -245,16 +393,24 @@
      to mirror by hand at 10:00 / 10:30, with the autopilot's exits. */
   function morningReadings(rows) {
     if (!rows || !rows.length) {
-      return '<div class="sub" style="margin-top:12px">Morning signals appear just after 10:00 ET.</div>';
+      return '<div class="sub" style="margin-top:12px">The morning signals appear just after 10:00 New York time.</div>';
     }
     return '<div style="margin-top:12px;display:flex;flex-direction:column;gap:7px;font-size:13px">' +
-      '<div class="eyebrow">Morning signals · lab</div>' +
+      '<h3>Morning signals</h3>' +
       rows.map(function (r) {
         var tone = r.side === 'call' ? 'up' : (r.side === 'put' ? 'down' : '');
         return '<div class="cfg"><span>' + A.escapeHtml(r.time + ' · ' + r.label) + '</span><b class="num ' + tone + '">' +
           (r.side === 'stand aside' ? 'stand aside' : r.side.toUpperCase() + (A.isNum(r.score) ? ' ' + A.signedNum(r.score) : '')) +
           '</b></div>';
       }).join('') + '</div>';
+  }
+
+  function cfgRow(label, value, tone) {
+    return '<div class="cfg"><span>' + A.escapeHtml(label) + '</span><b class="num ' + (tone || '') + '">' + A.escapeHtml(value) + '</b></div>';
+  }
+
+  function duration(minutes) {
+    return minutes < 90 ? minutes + ' min' : (minutes / 60).toFixed(1) + ' hours';
   }
 
   function renderSignal(signal) {
@@ -270,53 +426,48 @@
       $('sig-live').className = 'sig-live' + (signal.stale ? ' stale' : '');
       body.innerHTML =
         '<div class="sig-big"><span class="d sig-dir ' + signal.tone + '">' +
-          A.escapeHtml(signal.direction.toUpperCase()) + '</span>' +
+          A.escapeHtml(signal.direction.charAt(0).toUpperCase() + signal.direction.slice(1)) + '</span>' +
         '<span class="c sig-conf num">' + A.pct(signal.confidence) + '</span></div>' +
-        '<div class="sub sig-raw" style="margin-top:6px">' +
-          (A.isNum(signal.raw_confidence) ? 'calibrated · raw ' + A.pct(signal.raw_confidence) :
-            A.escapeHtml(signal.recommendation || '')) + '</div>' +
-        '<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">' +
-          (signal.gamma ? '<span class="chip" title="' + A.escapeHtml(signal.gamma.blurb) + '">' +
-            A.escapeHtml(signal.gamma.label) + '</span>' : '') +
-          (signal.streak ? '<span class="chip">' + A.escapeHtml(signal.streak.label) + '</span>' : '') +
-          '<span class="chip' + (signal.stale ? ' stale' : '') + '">' + A.escapeHtml(signal.age_text) + '</span>' +
-          '<span class="chip" title="The 2026-10 research found the composite adds nothing over a coin flip ' +
-            '(SIGNAL_RESEARCH.md). Shown as a reading, not a trade call.">no proven edge</span>' +
+        '<p class="sub">Background only: our research found this reading is no better than a coin flip. ' +
+          'The morning signals are what is being tested.</p>' +
+        '<div class="cfglist">' +
+          (A.isNum(signal.raw_confidence) ? cfgRow('Before correcting for past accuracy', A.pct(signal.raw_confidence)) : '') +
+          (signal.streak ? cfgRow('Has read ' + signal.direction + ' for', duration(signal.streak.minutes)) : '') +
+          cfgRow('Updated', signal.age_text) +
         '</div>' +
-        '<div class="sub" style="margin-top:10px">A reading, not a trade call. What is being tested ' +
-          'is the morning signals in the pre-market card.</div>';
+        (signal.gamma ? '<p class="sub"><b>' + A.escapeHtml(signal.gamma.label) + '</b>: ' +
+          A.escapeHtml(signal.gamma.blurb) + '.</p>' : '');
 
       $('subscores').innerHTML = signal.subscores.map(function (score) {
-        var tip = score.name + ' · weight ' + A.pct(score.weight_pct) + ' · reading ' +
-          A.signedNum(score.value) + ' — ' + score.description;
-        return '<div class="ss" title="' + A.escapeHtml(tip) + '"><span>' +
-          A.escapeHtml(score.key) + '</span><div class="meter"><i class="' + score.tone +
-          '" style="width:' + (score.meter_pct || 50).toFixed(0) + '%"></i></div></div>';
+        return '<div class="ss"><div class="ss-h"><b>' + A.escapeHtml(score.name) + '</b><span class="num ' + A.tone(score.value) + '">' +
+          A.signedNum(score.value) + '</span></div><div class="meter"><i class="' + score.tone +
+          '" style="width:' + (score.meter_pct || 50).toFixed(0) + '%"></i></div><p class="sub">' +
+          A.escapeHtml(score.description) + ' Counts for ' + A.pct(score.weight_pct) + '.</p></div>';
       }).join('');
     }
 
     var setup = signal.day_setup;
     if (!setup) {
-      $('setup-body').innerHTML = '<div class="empty">No pre-market setup yet — it\'s assembled in the ~90 min before the open.</div>';
+      $('setup-body').innerHTML = '<div class="empty">Nothing yet. It fills in during the 90 minutes before the open.</div>';
     } else {
       var gapTone = A.isNum(setup.gap_pct) ? A.tone(setup.gap_pct) : '';
       var levels = [];
       if (A.isNum(setup.overnight_low) || A.isNum(setup.overnight_high)) {
-        levels.push('O/N range ' + A.num(setup.overnight_low, 1) + ' – ' + A.num(setup.overnight_high, 1));
+        levels.push('Overnight range ' + A.num(setup.overnight_low, 1) + ' – ' + A.num(setup.overnight_high, 1));
       }
       levels.push(setup.catalysts.length
-        ? 'today: ' + setup.catalysts.map(function (c) {
+        ? 'Today: ' + setup.catalysts.map(function (c) {
             return c.label + (c.time ? ' @ ' + c.time + ' ET' : '');
           }).join(', ')
-        : 'no catalyst today');
+        : 'No big scheduled news today');
       $('setup-body').innerHTML =
         '<div class="stat-row" style="margin-top:12px;gap:22px">' +
           '<div class="stat"><div class="n ' + gapTone + '">' + A.signedPct(setup.gap_pct, 2) + '</div><div class="l">Gap</div></div>' +
-          '<div class="stat"><div class="n num">' + A.num(setup.prior_close, 1) + '</div><div class="l">Prior close</div></div>' +
+          '<div class="stat"><div class="n num">' + A.num(setup.prior_close, 1) + '</div><div class="l">Last close</div></div>' +
         '</div>' +
         '<div class="sub" style="margin-top:12px">' + A.escapeHtml(levels.join(' · ')) + '</div>' +
         morningReadings(setup.morning) +
-        (setup.catalysts.length ? '<div class="banner warn" style="margin-top:12px">Autopilot stands down near today\'s catalyst.</div>' : '');
+        (setup.catalysts.length ? '<div class="banner warn" style="margin-top:12px">The autopilot won\'t trade close to today\'s news.</div>' : '');
     }
 
     // trade form: pre-filled from the signal, still fully editable
@@ -325,7 +476,7 @@
     }
     $('pt-strike').value = A.isNum(signal.suggested_strike) ? signal.suggested_strike : '';
     if (!state.pendingAmountEdit && !$('pt-amount').value) {
-      $('pt-amount').value = signal.default_amount;
+      $('pt-amount').value = Math.round(signal.default_amount);
     }
     if (!$('pt-target').options.length) {
       var targets = signal.autopilot_targets || { profit_target_pct: 50, stop_loss_pct: -35 };
@@ -403,21 +554,22 @@
         levelLines +
         '<polygon fill="var(--accent-soft)" stroke="none" points="' + area + '"/>' +
         '<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="' + scorePts.join(' ') + '"/>' +
-        '<polyline fill="none" stroke="var(--faint)" stroke-width="1.5" opacity=".85" points="' + priceLine + '"/>' +
+        '<polyline fill="none" stroke="var(--price)" stroke-width="1.5" points="' + priceLine + '"/>' +
         eventLines +
         '<circle cx="' + x(points.length - 1).toFixed(1) + '" cy="' + yPrice(last.price).toFixed(1) +
-          '" r="3.5" fill="var(--faint)"/>' +
+          '" r="3.5" fill="var(--price)"/>' +
         '<circle cx="' + x(points.length - 1).toFixed(1) + '" cy="' + yScore(last.score).toFixed(1) +
           '" r="3.5" fill="var(--accent)"/>' +
       '</svg>';
 
     var accuracy = A.isNum(data.accuracy_pct)
-      ? 'Overall accuracy (' + data.horizon_minutes + ' min): ' + A.pct(data.accuracy_pct) +
-        ' · ' + data.graded_count + ' graded' + sinceText(data)
-      : 'Signals are graded ' + data.horizon_minutes + ' min later — none graded yet';
+      ? 'Right ' + A.pct(data.accuracy_pct) + ' of the time, ' + data.horizon_minutes + ' min later (' +
+        data.graded_count.toLocaleString('en-US') + ' checks' + sinceText(data) + ')'
+      : 'Readings are checked ' + data.horizon_minutes + ' min later. None checked yet';
     $('chart-legend').innerHTML =
-      '<span><i style="background:var(--faint)"></i>Price</span>' +
-      '<span><i style="background:var(--accent)"></i>Composite score</span>' +
+      '<span><i style="background:var(--price)"></i>Price</span>' +
+      '<span><i style="background:var(--accent)"></i>Reading (above the line is bullish)</span>' +
+      '<span>Price range $' + A.num(lo) + ' – $' + A.num(hi) + '</span>' +
       '<span>' + A.escapeHtml(points[0].t + ' – ' + last.t + ' ET') + '</span>' +
       '<span>' + A.escapeHtml(accuracy) + '</span>';
 
@@ -437,18 +589,18 @@
 
     // hover readout: nearest point by x
     var wrap = $('chart-wrap'), tip = $('chart-tip');
-    wrap.onmousemove = function (event) {
+    wrap.onpointermove = wrap.onpointerdown = function (event) {
       var rect = wrap.getBoundingClientRect();
       var ratio = (event.clientX - rect.left) / rect.width;
       var index = Math.max(0, Math.min(points.length - 1, Math.round(ratio * (points.length - 1))));
       var point = points[index];
       tip.hidden = false;
-      tip.style.left = (ratio * 100).toFixed(2) + '%';
+      tip.style.left = Math.max(110, Math.min(rect.width - 110, ratio * rect.width)).toFixed(0) + 'px';
       tip.style.top = '30px';
-      tip.innerHTML = point.t + ' · $' + A.num(point.price) + ' · score ' + A.signedNum(point.score) +
+      tip.innerHTML = point.t + ' · $' + A.num(point.price) + ' · reading ' + A.signedNum(point.score) +
         ' · ' + A.escapeHtml(point.direction) + ' ' + A.pct(point.confidence);
     };
-    wrap.onmouseleave = function () { tip.hidden = true; };
+    wrap.onpointerleave = function () { tip.hidden = true; };
   }
 
   function loadHistory() {
@@ -465,12 +617,25 @@
     return { profit_target_pct: target, stop_loss_pct: stop };
   }
 
+  /* Nothing can be bought while the market is closed: the "quote" would be an
+     expired contract at its last price. */
+  function marketOpen() { return Boolean(state.market && state.market.open); }
+
+  function renderBuyState() {
+    $('pt-buy').disabled = !marketOpen();
+    if (!marketOpen()) {
+      $('pt-quote').textContent = 'The market is closed. Buying ' + opensText(state.market) + '.';
+      lastQuote.key = null;
+    } else if (!lastQuote.key) { refreshQuote(); }
+  }
+
   var quoteTimer = null;
   var lastQuote = { key: null, at: 0 };
   function refreshQuote(force) {
     clearTimeout(quoteTimer);
     quoteTimer = setTimeout(function () {
       var amount = Number($('pt-amount').value || 0);
+      if (!marketOpen()) { return; }
       if (!state.ticker || !amount) { $('pt-quote').textContent = ''; return; }
       var key = state.ticker + $('pt-type').value + amount;
       if (!force && key === lastQuote.key && Date.now() - lastQuote.at < 60000) { return; }
@@ -490,7 +655,7 @@
 
   function placeTrade() {
     var amount = Number($('pt-amount').value || 0);
-    if (!amount) { toast('Enter an amount to risk.', 'bad'); return; }
+    if (!amount) { toast('Enter how much to risk.', 'bad'); return; }
     var targets = selectedTargets();
     var button = $('pt-buy');
     button.disabled = true;
@@ -503,10 +668,23 @@
       if (state.page === 'trades') { renderPositions(result.positions); }
     }).catch(function (error) {
       toast(A.escapeHtml(error.message), 'bad');
-    }).then(function () { button.disabled = false; });
+    }).then(renderBuyState);
   }
 
   /* ---- trades page ---------------------------------------------------- */
+
+  function sourceTag(openedBy) {
+    return '<span class="src ' + (openedBy === 'auto' ? 'auto">autopilot' : 'you">you') + '</span>';
+  }
+
+  /* "12-22" / "2025-12-22" -> "Dec 22" / "Dec 22, 2025" */
+  function shortDate(text) {
+    var parts = String(text || '').split('-');
+    if (parts.length < 2) { return text || '—'; }
+    var year = parts.length === 3 ? parts.shift() : null;
+    return new Date(2000, Number(parts[0]) - 1, Number(parts[1])).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) +
+      (year ? ', ' + year : '');
+  }
 
   function renderPositions(payload) {
     state.exitOptions = payload.exit_pct_options || state.exitOptions;
@@ -534,8 +712,8 @@
       return;
     }
     $('positions').innerHTML =
-      '<table><thead><tr><th>Ticker</th><th>Type</th><th class="num">Strike</th><th class="num">Entry</th>' +
-      '<th class="num">Now</th><th class="num">P&amp;L</th><th>Targets</th><th>Source</th><th></th></tr></thead><tbody>' +
+      '<table class="stack"><thead><tr><th>Trade</th><th class="num">P&amp;L</th><th class="num">Paid</th>' +
+      '<th class="num">Now</th><th>Take profit</th><th>Stop loss</th><th></th></tr></thead><tbody>' +
       rows.map(function (row) {
         var stop = A.isNum(row.stop_loss_pct) ? Math.abs(row.stop_loss_pct) : null;
         var extras = [];
@@ -543,22 +721,17 @@
         if (A.isNum(row.peak_pct)) { extras.push('peak +' + A.pct(row.peak_pct)); }
         if (row.suggested_exit_reason) { extras.push('suggested exit: ' + row.suggested_exit_reason.replace(/_/g, ' ')); }
         return '<tr data-id="' + row.id + '">' +
-          '<td class="tkcell">' + A.escapeHtml(row.ticker) + '<div class="sub">x' + row.contracts +
-            ' · exp ' + A.escapeHtml(row.expiration) + (extras.length ? ' · ' + A.escapeHtml(extras.join(' · ')) : '') + '</div></td>' +
-          '<td>' + A.escapeHtml(row.option_type) + '</td>' +
-          '<td class="num">' + A.num(row.strike, 0) + '</td>' +
-          '<td class="num">' + A.num(row.entry_price) + '</td>' +
-          '<td class="num">' + A.num(row.current_price) + '</td>' +
-          '<td class="num ' + A.tone(row.pnl) + '">' + A.signedMoney(row.pnl) +
+          '<td class="main"><b>' + A.escapeHtml(row.ticker) + ' ' + A.num(row.strike, 0) + ' ' + A.escapeHtml(row.option_type) + '</b> × ' + row.contracts +
+            ' ' + sourceTag(row.opened_by) + '<div class="sub">' + A.escapeHtml(['expires ' + row.expiration].concat(extras).join(' · ')) + '</div></td>' +
+          '<td class="num key ' + A.tone(row.pnl) + '">' + A.signedMoney(row.pnl) +
             (A.isNum(row.pnl_pct) ? '<div class="sub">' + A.signedPct(row.pnl_pct) + '</div>' : '') + '</td>' +
-          '<td><div class="tgt">' +
-            '<select data-target="profit" class="' + (A.isNum(row.profit_target_pct) ? 'set' : '') + '">' +
-              optionMarkup(state.exitOptions, row.profit_target_pct, 1) + '</select>' +
-            '<select data-target="stop" class="' + (stop !== null ? 'set' : '') + '">' +
-              optionMarkup(state.exitOptions, stop, -1) + '</select>' +
-          '</div></td>' +
-          '<td><span class="src ' + (row.opened_by === 'auto' ? 'auto">auto' : 'you">you') + '</span></td>' +
-          '<td style="text-align:right"><button class="closebtn">Close</button></td></tr>';
+          '<td class="num" data-l="Paid">' + A.num(row.entry_price) + '</td>' +
+          '<td class="num" data-l="Now">' + A.num(row.current_price) + '</td>' +
+          '<td class="tgt" data-l="Take profit"><select aria-label="Take profit" data-target="profit" class="' + (A.isNum(row.profit_target_pct) ? 'set' : '') + '">' +
+              optionMarkup(state.exitOptions, row.profit_target_pct, 1) + '</select></td>' +
+          '<td class="tgt" data-l="Stop loss"><select aria-label="Stop loss" data-target="stop" class="' + (stop !== null ? 'set' : '') + '">' +
+              optionMarkup(state.exitOptions, stop, -1) + '</select></td>' +
+          '<td class="act"><button class="closebtn">Close</button></td></tr>';
       }).join('') + '</tbody></table>';
   }
 
@@ -567,6 +740,16 @@
       renderPositions(payload);
       if (payload.auto_closed && payload.auto_closed.length) { loadOverview(); loadTradeHistory(); }
     }).catch(function (error) { fail($('positions'), error); });
+  }
+
+  /* Long tables start with the newest rows and a button for the rest. */
+  var FIRST_ROWS = 12;
+
+  function capped(id, rows) { return state.allRows[id] ? rows : rows.slice(0, FIRST_ROWS); }
+
+  function moreRows(id, rows) {
+    return rows.length > FIRST_ROWS && !state.allRows[id]
+      ? '<div class="more-rows"><button class="btn ghost small" data-allrows="' + id + '">Show all ' + rows.length + '</button></div>' : '';
   }
 
   function loadTradeHistory() {
@@ -579,17 +762,16 @@
         return;
       }
       $('history').innerHTML =
-        '<table><thead><tr><th>Date</th><th>Ticker</th><th>Type</th><th class="num">Score</th>' +
-        '<th>Exit</th><th class="num">P&amp;L</th><th>Source</th></tr></thead><tbody>' +
-        rows.map(function (row) {
-          return '<tr><td class="num">' + A.escapeHtml(row.date) + '</td>' +
-            '<td class="tkcell">' + A.escapeHtml(row.ticker) + '</td>' +
-            '<td>' + A.escapeHtml(row.option_type) + '</td>' +
-            '<td class="num">' + A.signedNum(row.score) + '</td>' +
-            '<td>' + A.escapeHtml(row.exit_reason) + '</td>' +
-            '<td class="num ' + A.tone(row.pnl) + '">' + A.signedMoney(row.pnl) + '</td>' +
-            '<td><span class="src ' + (row.opened_by === 'auto' ? 'auto">auto' : 'you">you') + '</span></td></tr>';
-        }).join('') + '</tbody></table>';
+        '<table class="stack"><thead><tr><th>Trade</th><th class="num">P&amp;L</th><th>Closed</th><th>Why it closed</th>' +
+        '<th>Opened by</th><th class="num">Reading at entry</th></tr></thead><tbody>' +
+        capped('history', rows).map(function (row) {
+          return '<tr><td class="main"><b>' + A.escapeHtml(row.ticker + ' ' + A.num(row.strike, 0) + ' ' + row.option_type) + '</b> × ' + row.contracts + '</td>' +
+            '<td class="num key ' + A.tone(row.pnl) + '">' + A.signedMoney(row.pnl) + '</td>' +
+            '<td class="nowrap" data-l="Closed">' + A.escapeHtml(shortDate(row.date)) + '</td>' +
+            '<td data-l="Why">' + A.escapeHtml(row.exit_reason.charAt(0).toUpperCase() + row.exit_reason.slice(1)) + '</td>' +
+            '<td data-l="Opened by">' + sourceTag(row.opened_by) + '</td>' +
+            '<td class="num p-hide">' + A.signedNum(row.score) + '</td></tr>';
+        }).join('') + '</tbody></table>' + moreRows('history', rows);
     }).catch(function (error) { fail($('history'), error); });
   }
 
@@ -606,13 +788,13 @@
         week.forEach(function (cell) {
           if (!cell.in_month) { cells.push('<div class="cell empty"></div>'); return; }
           var klass = 'cell' + (A.isNum(cell.pnl) ? (cell.pnl >= 0 ? ' pos' : ' neg') : '') +
-            (cell.today ? ' big' : '');
+            (cell.today ? ' today' : '');
           cells.push('<div class="' + klass + '"><span class="dn">' + cell.day + '</span>' +
             (A.isNum(cell.pnl) ? '<span class="pl">' + A.signedMoney(cell.pnl) + '</span>' : '') + '</div>');
         });
       });
       $('calendar').innerHTML = cells.join('');
-      $('cal-total').innerHTML = A.escapeHtml(payload.short_label) + ' so far: <b class="' +
+      $('cal-total').innerHTML = A.escapeHtml(payload.short_label) + ' total: <b class="' +
         A.tone(payload.month_total) + '">' + A.signedMoney(payload.month_total) + '</b>';
     }).catch(function (error) { fail($('calendar'), error); });
   }
@@ -635,35 +817,56 @@
         A.escapeHtml(since) + '</button>' +
       '<button data-era="delayed" class="' + (payload.era === 'delayed' ? 'on' : '') + '">Before</button>';
     $('lab-era-note').textContent = payload.era === 'delayed'
-      ? 'Before ' + since + ' every fill used option quotes 15 minutes behind the share price, ' +
-        'which flattered strategies that follow the signal. Kept for reference, not for verdicts.'
-      : 'Fills priced at the current share price (since ' + since + '). Older trades are under "Before".';
+      ? 'Before ' + since + ' trades were priced from quotes 15 minutes old, which made some ideas look ' +
+        'better than they were. Kept for reference only.'
+      : 'Counting trades since ' + since + ', when prices became accurate.';
   }
 
   /* "vs coin": a strategy's edge over the blind trade on the same days -
      what the null test is actually asking. */
   function vsNullCell(v) {
-    if (!v) { return '<td class="num">—</td>'; }
+    if (!v) { return '<td class="num" data-l="vs coin flip">—</td>'; }
     if (!A.isNum(v.mean_pct)) {
-      return '<td class="num" title="Needs 5 days traded alongside the coin flip">' +
-        (v.days ? v.days + 'd' : '—') + '</td>';
+      return '<td class="num" data-l="vs coin flip">' + (v.days ? v.days + ' of 5 days' : '—') + '</td>';
     }
-    var tip = v.days + ' days paired with the coin flip' +
-      (A.isNum(v.t) ? ' · t ' + A.signedNum(v.t) : '');
-    return '<td class="num ' + A.tone(v.mean_pct) + '" title="' + A.escapeHtml(tip) + '">' +
+    return '<td class="num ' + A.tone(v.mean_pct) + '" data-l="vs coin flip">' +
       A.signedPct(v.mean_pct, 1) + '</td>';
   }
 
   function familyNote(payload) {
     var f = payload.family;
     if (!f) { return ''; }
-    var members = (payload.family_members || []).join(', ');
     var body = A.isNum(f.mean_pct)
-      ? '<b class="' + A.tone(f.mean_pct) + '">' + A.signedPct(f.mean_pct, 1) + '</b> per day vs the coin flip over ' +
-        f.days + ' days' + (A.isNum(f.t) ? ' (t ' + A.signedNum(f.t) + (Math.abs(f.t) >= 2 ? '' : ', not yet significant') + ')' : '')
-      : 'needs 5 days traded alongside the coin flip (' + (f.days || 0) + ' so far)';
-    return '<div class="sub" style="padding:10px 17px 14px">Morning family, read as one bet (' +
-      A.escapeHtml(members) + '): ' + body + '.</div>';
+      ? '<b class="' + A.tone(f.mean_pct) + '">' + A.signedPct(f.mean_pct, 1) + '</b> a day against the coin flip over ' +
+        f.days + ' days' + (A.isNum(f.t) ? ' (certainty ' + A.signedNum(f.t) + (Math.abs(f.t) >= 2 ? '' : ', could still be luck') + ')' : '')
+      : 'needs 5 days alongside the coin flip (' + (f.days || 0) + ' so far)';
+    return '<p class="sub cardfoot">The morning ideas make much the same bet, so read them as one (' +
+      A.escapeHtml((payload.family_labels || payload.family_members || []).join(', ')) + '): ' + body + '.</p>';
+  }
+
+  /* The scorecard's verdicts, in words. */
+  function verdictText(verdict) {
+    var warming = /^warming up \((\d+)\/(\d+)\)$/.exec(verdict);
+    if (warming) { return 'Too early, ' + warming[1] + ' of ' + warming[2] + ' trades'; }
+    return { 'EDGE (+)': 'Winning', 'EDGE (-)': 'Losing', 'no edge': 'Not proven', 'no trades yet': 'No trades yet' }[verdict] ||
+      verdict.charAt(0).toUpperCase() + verdict.slice(1);
+  }
+
+  function labTable(rows, payload) {
+    return '<table class="stack"><thead><tr><th>Strategy</th><th class="num">Total P&amp;L</th><th class="num">Trades</th>' +
+      '<th class="num">Win rate</th><th class="num">vs coin flip</th><th class="num">Certainty</th>' +
+      '<th class="num">Trades needed</th><th>Verdict</th></tr></thead><tbody>' +
+      rows.map(function (row) {
+        return '<tr><td class="main"><b>' + A.escapeHtml(row.label || row.name) + '</b><div class="sub num">' + A.escapeHtml(row.name) +
+            (row.open ? ' · ' + row.open + ' open' : '') + '</div></td>' +
+          '<td class="num key ' + A.tone(row.total_pnl) + '">' + A.signedMoney(row.total_pnl) + '</td>' +
+          '<td class="num" data-l="Trades">' + row.trades + '</td>' +
+          '<td class="num" data-l="Win rate">' + A.pct(row.win_rate_pct) + '</td>' +
+          vsNullCell(row.name === payload.null ? null : row.vs_null) +
+          '<td class="num" data-l="Certainty">' + A.signedNum(row.t_stat) + '</td>' +
+          '<td class="num" data-l="Trades needed">' + (row.trades_needed ? row.trades_needed.toLocaleString('en-US') : '—') + '</td>' +
+          '<td data-l="Verdict"><span class="badge b-' + row.verdict_tone + '">' + A.escapeHtml(verdictText(row.verdict)) + '</span></td></tr>';
+      }).join('') + '</tbody></table>';
   }
 
   function loadLab() {
@@ -676,26 +879,13 @@
         $('lab-table').innerHTML = '<div class="empty">' + A.escapeHtml(payload.message || 'No strategies yet.') + '</div>';
         return;
       }
-      $('lab-table').innerHTML =
-        '<table><thead><tr><th>Strategy</th><th class="num">Trades</th><th class="num">Win</th>' +
-        '<th class="num">Total P&amp;L</th><th class="num">Profit factor</th><th class="num">t</th>' +
-        '<th class="num">Need</th><th class="num" title="Average return per day minus ' +
-        'the coin flip (null_coin) on the same ticker and day">vs coin</th><th>Verdict</th></tr></thead><tbody>' +
-        rows.map(function (row) {
-          var sub = [];
-          if (row.open) { sub.push(row.open + ' open'); }
-          if (row.retired) { sub.push('retired'); }
-          return '<tr' + (row.retired ? ' class="retired"' : '') + '><td class="tkcell">' + A.escapeHtml(row.name) +
-              (sub.length ? '<div class="sub">' + sub.join(' · ') + '</div>' : '') + '</td>' +
-            '<td class="num">' + row.trades + '</td>' +
-            '<td class="num">' + (A.isNum(row.win_rate_pct) ? A.pct(row.win_rate_pct) : '—') + '</td>' +
-            '<td class="num ' + A.tone(row.total_pnl) + '">' + A.signedMoney(row.total_pnl) + '</td>' +
-            '<td class="num">' + (A.isNum(row.profit_factor) ? row.profit_factor.toFixed(2) : '—') + '</td>' +
-            '<td class="num">' + (A.isNum(row.t_stat) ? A.signedNum(row.t_stat) : '—') + '</td>' +
-            '<td class="num">' + (row.trades_needed ? row.trades_needed.toLocaleString('en-US') : '—') + '</td>' +
-            vsNullCell(row.name === payload.null ? null : row.vs_null) +
-            '<td><span class="badge b-' + row.verdict_tone + '">' + A.escapeHtml(row.verdict) + '</span></td></tr>';
-        }).join('') + '</tbody></table>' + familyNote(payload);
+      var active = rows.filter(function (row) { return !row.retired; });
+      var retired = rows.filter(function (row) { return row.retired; });
+      var drawer = q('#lab-table details');
+      $('lab-table').innerHTML = (active.length ? labTable(active, payload) : '<div class="empty padded">Nothing is running in this period.</div>') +
+        familyNote(payload) +
+        (retired.length ? '<details class="drawer"' + (drawer && drawer.open ? ' open' : '') + '><summary>Retired strategies (' + retired.length +
+          ')</summary>' + labTable(retired, payload) + '</details>' : '');
     }).catch(function (error) { fail($('lab-table'), error); });
   }
 
@@ -750,8 +940,8 @@
       '</svg>';
 
     $('cost-cheapest').textContent = payload.cheapest.length
-      ? 'Cheapest: ' + payload.cheapest.map(function (window) {
-          return window.label + ' (' + A.pct(window.median_pct, 1) + ')';
+      ? 'Cheapest times after the open: ' + payload.cheapest.map(function (window) {
+          return window.label.replace('-', '–').replace(/m$/, ' min') + ' (' + A.pct(window.median_pct, 1) + ')';
         }).join(', ')
       : '';
     $('cost-stats').innerHTML =
@@ -765,15 +955,15 @@
     return A.get('/api/cost/' + state.ticker).then(function (payload) {
       buildCostChart(payload);
       $('cost-table').innerHTML =
-        '<table><thead><tr><th>Ticker</th><th class="num">Now</th><th class="num">Median</th>' +
-        '<th class="num">Best</th><th class="num">Worst</th><th class="num">Quotes</th></tr></thead><tbody>' +
+        '<table><thead><tr><th>Ticker</th><th class="num">Latest</th><th class="num">Typical</th>' +
+        '<th class="num">Best</th><th class="num">Worst</th><th class="num p-hide">Quotes</th></tr></thead><tbody>' +
         payload.rows.map(function (row) {
           return '<tr><td class="tkcell">' + A.escapeHtml(row.ticker) + '</td>' +
             '<td class="num">' + A.pct(row.now_pct, 1) + '</td>' +
             '<td class="num">' + A.pct(row.median_pct, 1) + '</td>' +
             '<td class="num up">' + A.pct(row.best_pct, 1) + '</td>' +
             '<td class="num down">' + A.pct(row.worst_pct, 1) + '</td>' +
-            '<td class="num">' + row.samples + '</td></tr>';
+            '<td class="num p-hide">' + row.samples.toLocaleString('en-US') + '</td></tr>';
         }).join('') + '</tbody></table>';
     }).catch(function (error) { fail($('cost-chart'), error); });
   }
@@ -810,47 +1000,37 @@
         ? u.calls + ' model calls · ' + Math.round((u.tokens_in + u.tokens_out) / 1000) + 'k tokens / 24h' +
           (u.failed ? ' · ' + u.failed + ' failed' : '')
         : 'no model calls yet';
-      $('mkt-sub').textContent = 'Short cards written by a small model from the feeds and the worker\'s own data \u2014 ' +
-        'the same read the trading agents get. Rebuilt at ' + (payload.schedule.join(', ') || '—') + ' ET on trading days.';
+      $('mkt-sub').textContent = 'A small AI model writes these cards from the feeds below and the app\'s own data. The AI agents ' +
+        'read the same cards. Updated at ' + (payload.schedule.join(', ') || '—') + ' New York time on trading days.';
       $('mkt-feeds').innerHTML = payload.feeds.length ? payload.feeds.map(function (f) {
-        return '<span class="feed ' + f.state + '" title="' + A.escapeHtml(f.error || '') + '"><i></i>' +
-          A.escapeHtml(f.label) + '<span class="sub">' + ageText(f.last_ok_minutes) + '</span></span>';
+        return '<span class="feed ' + f.state + '"><i></i>' + A.escapeHtml(f.label) + '<span class="sub">' +
+          ageText(f.last_ok_minutes) + (f.error ? ' · ' + A.escapeHtml(f.error) : '') + '</span></span>';
       }).join('') : '<div class="empty">The feeds runner hasn\'t run yet.</div>';
       $('mkt-cards').innerHTML = payload.cards.map(function (c) {
-        return '<div class="card digest"><div class="eyebrow">' + A.escapeHtml(c.title) + '</div>' +
+        return '<div class="card digest"><h2>' + A.escapeHtml(c.title) + '</h2>' +
           (c.content ? '<div class="md">' + miniMarkdown(c.content) + '</div>'
                      : '<div class="empty">Not built yet.</div>') +
           (c.last_error ? '<div class="err">Last rebuild failed: ' + A.escapeHtml(c.last_error) + '</div>' : '') +
-          '<div class="foot">' + (c.built_at ? 'built ' + ageText(c.age_minutes) : '') + '</div></div>';
+          '<div class="foot">' + (c.built_at ? 'Written ' + ageText(c.age_minutes) : '') + '</div></div>';
       }).join('');
       $('mkt-crowd').innerHTML = payload.crowd.length
         ? '<table><thead><tr><th class="num">#</th><th>Ticker</th><th class="num">Mentions</th>' +
-          '<th class="num">24h before</th><th class="num">Change</th><th class="num">Rank 24h before</th></tr></thead><tbody>' +
+          '<th class="num">Day before</th><th class="num">Change</th><th class="num p-hide">Rank day before</th></tr></thead><tbody>' +
           payload.crowd.map(function (r) {
             var ch = r.change_pct == null ? '—' : (r.change_pct > 0 ? '+' : '') + r.change_pct + '%';
             var cls = r.change_pct == null ? '' : (r.change_pct >= 0 ? 'up' : 'down');
             return '<tr><td class="num">' + r.rank + '</td><td class="tkcell">' + A.escapeHtml(r.ticker) +
               '<div class="sub">' + A.escapeHtml(r.name || '') + '</div></td>' +
               '<td class="num">' + r.mentions + '</td><td class="num">' + (r.mentions_24h_ago == null ? '—' : r.mentions_24h_ago) + '</td>' +
-              '<td class="num ' + cls + '">' + ch + '</td><td class="num">' + (r.rank_24h_ago == null ? '—' : r.rank_24h_ago) + '</td></tr>';
+              '<td class="num ' + cls + '">' + ch + '</td><td class="num p-hide">' + (r.rank_24h_ago == null ? '—' : r.rank_24h_ago) + '</td></tr>';
           }).join('') + '</tbody></table>'
         : '<div class="empty" style="padding:0 17px 14px">No Reddit snapshot yet.</div>';
     }).catch(function (error) { fail($('mkt-cards'), error); });
   }
 
-  /* Agent return minus an index's return over the same stretch, in points;
-     hover shows the index's own return. */
+  /* Agent return minus an index's return over the same stretch, in points. */
   function vsText(agentPct, indexPct) {
-    if (!A.isNum(agentPct) || !A.isNum(indexPct)) { return null; }
-    var d = agentPct - indexPct;
-    return (d >= 0 ? '+' : A.MINUS) + Math.abs(d).toFixed(1) + ' pts';
-  }
-
-  function vsCell(agentPct, indexPct, name) {
-    var t = vsText(agentPct, indexPct);
-    if (t === null) { return '<td class="num">—</td>'; }
-    return '<td class="num ' + (agentPct - indexPct >= 0 ? 'up' : 'down') + '" title="' + name + ' ' +
-      A.signedPct(indexPct, 1) + ' over the same stretch">' + t + '</td>';
+    return A.isNum(agentPct) && A.isNum(indexPct) ? points(agentPct - indexPct) : null;
   }
 
   /* ---- LLM agents ------------------------------------------------------ */
@@ -858,8 +1038,9 @@
   function when(iso) {
     if (!iso) { return '—'; }
     var d = new Date(iso);
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' +
-      d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    // New York time, like every other clock in the app
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: ET }) + ' ' +
+      d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: ET });
   }
 
   /* An agent's face: an original drawing from its avatar settings (colour,
@@ -918,27 +1099,26 @@
   function orderLine(o) {
     var what = (o.side || '') + ' ' + (o.qty || '') + ' ' + (o.instrument || '');
     if (o.status === 'filled' || o.status === 'dry_run') {
-      return (o.status === 'dry_run' ? 'DRY RUN ' : 'FILLED ') + what + ' @ ' + o.price;
+      return (o.status === 'dry_run' ? 'PRACTICE ' : 'FILLED ') + what + ' @ ' + o.price;
     }
     return 'REJECTED ' + what + ' — ' + (o.rule || '') + ': ' + (o.detail || '');
   }
 
+  // "live" in the config means it buys with paper money; nothing here is real money
+  var MODE_NAME = { live: 'paper', dry_run: 'practice', off: 'off' };
+
   function renderAgentCard(a, selected) {
     var s = a.stats, ret = s.return_pct || 0;
     var modeBadge = a.mode === 'live' ? 'b-up' : (a.mode === 'off' ? 'b-mut' : 'b-acc');
-    return '<div class="acard' + (selected ? ' on' : '') + '" data-agent="' + A.escapeHtml(a.name) + '">' +
+    return '<div class="acard' + (selected ? ' on' : '') + '" role="button" tabindex="0" aria-pressed="' + selected + '" data-agent="' + A.escapeHtml(a.name) + '">' +
       agentFace(a.avatar, a.mood) + '<div class="nm">' + A.escapeHtml(a.label) + '</div>' +
-      '<div class="tags"><span class="badge ' + modeBadge + '">' + (a.mode === 'dry_run' ? 'practice' : A.escapeHtml(a.mode)) + '</span>' +
+      '<div class="tags"><span class="badge ' + modeBadge + '">' + (MODE_NAME[a.mode] || A.escapeHtml(a.mode)) + '</span>' +
       (a.book && a.book.paused ? '<span class="badge b-down">paused</span>' : '') + '</div>' +
       '<div class="ret ' + (ret > 0 ? 'up' : (ret < 0 ? 'down' : '')) + '">' + A.signedPct(ret, 1) + '</div>' +
       '<div class="sub">' + A.money(s.equity == null ? a.starting_balance : s.equity) +
-      (s.today_pct != null ? ' · today ' + A.signedPct(s.today_pct, 1) : '') + '</div>' +
-      '<div class="sub vs">' + ['SPY', 'VWCE'].map(function (n) {
-        var idx = n === 'SPY' ? s.spy_pct : s.vwce_pct, t = vsText(ret, idx);
-        return t === null ? '' : '<span class="' + (ret - idx >= 0 ? 'up' : 'down') + '" title="' + n + ' ' +
-          A.signedPct(idx, 1) + ' since ' + (s.since || '') + '">vs ' + n + ' ' + t + '</span>';
-      }).filter(Boolean).join(' · ') + '</div>' +
-      '<div class="mini"><div>Trades<b>' + (s.trades + (s.dry_trades ? '<span style="color:var(--faint)">+' + s.dry_trades + '</span>' : '')) + '</b></div>' +
+      '</div>' +
+      '<div class="sub vs">' + (vsText(ret, s.spy_pct) === null ? '' : vsText(ret, s.spy_pct) + ' vs SPY') + '</div>' +
+      '<div class="mini"><div>Trades<b>' + s.trades + '</b></div>' +
       '<div>Win rate<b>' + (s.win_rate_pct == null ? '—' : Math.round(s.win_rate_pct) + '%') + '</b></div>' +
       '<div>Open<b>' + s.open_positions + '</b></div></div></div>';
   }
@@ -946,17 +1126,18 @@
   function renderAgentDetail(a) {
     var b = a.book;
     var positions = b && b.positions.length
-      ? '<table><thead><tr><th>Position</th><th class="num">Qty</th><th class="num">Avg cost</th><th class="num">Last</th>' +
-        '<th class="num">Value</th><th class="num">P&amp;L</th></tr></thead><tbody>' + b.positions.map(function (p) {
-          return '<tr><td class="tkcell">' + A.escapeHtml(p.instrument) + '</td><td class="num">' + p.qty + '</td>' +
-            '<td class="num">' + p.avg_cost + '</td><td class="num">' + (p.price == null ? '—' : p.price) + '</td>' +
-            '<td class="num">' + A.money(p.value) + '</td><td class="num ' + (p.unrealized >= 0 ? 'up' : 'down') + '">' +
-            A.signedMoney(p.unrealized) + '</td></tr>';
+      ? '<table class="stack"><thead><tr><th>Holding</th><th class="num">P&amp;L</th><th class="num">Quantity</th><th class="num">Paid</th>' +
+        '<th class="num">Now</th><th class="num">Value</th></tr></thead><tbody>' + b.positions.map(function (p) {
+          return '<tr><td class="main"><b>' + A.escapeHtml(plainInstrument(p.instrument)) + '</b></td>' +
+            '<td class="num key ' + A.tone(p.unrealized) + '">' + A.signedMoney(p.unrealized) + '</td>' +
+            '<td class="num" data-l="Quantity">' + p.qty + '</td>' +
+            '<td class="num" data-l="Paid">' + A.num(p.avg_cost) + '</td><td class="num" data-l="Now">' + A.num(p.price) + '</td>' +
+            '<td class="num" data-l="Value">' + A.money(p.value) + '</td></tr>';
         }).join('') + '</tbody></table>'
       : '<div class="empty">No open positions.</div>';
     var runs = a.runs.length ? '<table><thead><tr><th>Wake-up</th><th>Result</th><th class="num">Orders</th>' +
       '<th class="num">Tokens</th></tr></thead><tbody>' + a.runs.map(function (r) {
-        return '<tr><td class="num">' + when(r.started_at) + (r.mode === 'dry_run' ? ' <span class="badge b-mut">dry</span>' : '') +
+        return '<tr><td class="num">' + when(r.started_at) + (r.mode === 'dry_run' ? ' <span class="badge b-mut">practice</span>' : '') +
           '</td><td>' + A.escapeHtml(r.status === 'ok' ? (r.summary || 'ok') : r.status + ': ' + (r.error || '')) + '</td>' +
           '<td class="num">' + r.orders + '</td><td class="num">' + (r.tokens ? Math.round(r.tokens / 1000) + 'k' : '—') + '</td></tr>';
       }).join('') + '</tbody></table>' : '<div class="empty">Hasn\'t woken up yet.</div>';
@@ -975,13 +1156,13 @@
     var s = a.stats;
     var facts = [['Cash', b ? A.money(b.cash) : A.money(a.starting_balance)],
       ['Drawdown', s.drawdown_pct == null ? '—' : A.pct(s.drawdown_pct, 1)],
-      ['Closed trades', s.closed], ['Avg win', s.avg_win == null ? '—' : A.signedMoney(s.avg_win)],
+      ['Trades', s.trades], ['Practice trades', s.dry_trades], ['Closed', s.closed], ['Avg win', s.avg_win == null ? '—' : A.signedMoney(s.avg_win)],
       ['Avg loss', s.avg_loss == null ? '—' : A.signedMoney(s.avg_loss)], ['Last wake-up', when(s.last_wake)],
       ['SPY since start', s.spy_pct == null ? '—' : A.signedPct(s.spy_pct, 1)],
-      ['VWCE since start', s.vwce_pct == null ? '—' : A.signedPct(s.vwce_pct, 1)]];
-    return '<div class="card agent" style="margin-top:16px"><div class="hd"><div><h3>' + A.escapeHtml(a.label) + '</h3>' +
-      '<div class="sub">' + A.escapeHtml(a.about || '') + '</div><div class="sub">Wakes ' + a.schedule.join(', ') +
-      ' ET · ' + A.escapeHtml(a.model) + '</div></div></div>' +
+      ['VWCE since start', s.vwce_pct == null ? '—' : A.signedPct(s.vwce_pct, 1)]].filter(function (f) { return f[1] !== '—'; });
+    return '<div class="card agent"><div class="hd"><div><h2>' + A.escapeHtml(a.label) + '</h2>' +
+      '<div class="sub">' + A.escapeHtml(a.about || '') + '</div><div class="sub">Wakes at ' + a.schedule.join(', ') +
+      ' New York time · ' + A.escapeHtml(a.model) + '</div></div></div>' +
       '<div class="stats">' + facts.map(function (f) { return '<div>' + f[0] + '<b>' + f[1] + '</b></div>'; }).join('') + '</div>' +
       '<h4>Positions</h4><div style="overflow-x:auto">' + positions + '</div>' +
       '<h4>Journal</h4>' + entries + '<h4>Wake-ups</h4><div style="overflow-x:auto">' + runs + '</div>' +
@@ -994,25 +1175,26 @@
     var pick = state.agentFilter && byName[state.agentFilter] ? state.agentFilter : null;
     var rows = payload.trades.filter(function (t) { return !pick || t.agent === pick; });
     $('trade-filter').innerHTML = pick
-      ? '<span class="chip" data-agent="' + A.escapeHtml(pick) + '">' + A.escapeHtml(byName[pick].label) + ' &times;</span>' : '';
+      ? '<button class="chip" data-agent="' + A.escapeHtml(pick) + '" aria-label="Show all agents">' + A.escapeHtml(byName[pick].label) + ' &times;</button>' : '';
     $('agent-trades').innerHTML = rows.length
-      ? '<table><thead><tr><th>When</th><th>Agent</th><th>Trade</th><th class="num">Price</th>' +
-        '<th class="num">P&amp;L</th><th>Why</th></tr></thead><tbody>' + rows.map(function (t) {
+      ? '<table class="stack trades"><thead><tr><th>Trade</th><th class="num">P&amp;L</th><th class="num">Price</th><th>Agent</th>' +
+        '<th>When</th><th>Why</th></tr></thead><tbody>' + capped('agents', rows).map(function (t) {
           var a = byName[t.agent];
-          var pnl = t.realized == null ? '—' : A.signedMoney(t.realized);
-          return '<tr><td class="num">' + when(t.at) + '</td><td>' + (a ? agentFace(a.avatar, a.mood, 'tface') + A.escapeHtml(a.label) : A.escapeHtml(t.agent)) +
-            '</td><td><b>' + A.escapeHtml(t.side) + '</b> ' + t.qty + ' ' + A.escapeHtml(t.instrument || '') +
-            (t.dry_run ? ' <span class="badge b-mut">dry</span>' : '') + '</td><td class="num">' + t.price + '</td>' +
-            '<td class="num ' + (t.realized > 0 ? 'up' : (t.realized < 0 ? 'down' : '')) + '">' + pnl + '</td>' +
-            '<td><div class="tr-reason" title="' + A.escapeHtml(t.reason || '') + '">' + A.escapeHtml(t.reason || '') + '</div></td></tr>';
-        }).join('') + '</tbody></table>'
+          return '<tr><td class="main"><b>' + A.escapeHtml(t.side.charAt(0).toUpperCase() + t.side.slice(1)) + '</b> ' + t.qty + ' × ' +
+              A.escapeHtml(plainInstrument(t.instrument)) + (t.dry_run ? ' <span class="badge b-mut">practice</span>' : '') + '</td>' +
+            '<td class="num key ' + A.tone(t.realized) + '">' + A.signedMoney(t.realized) + '</td>' +
+            '<td class="num" data-l="Price">' + A.num(t.price) + '</td>' +
+            '<td class="nowrap" data-l="Agent">' + (a ? agentFace(a.avatar, a.mood, 'tface') + A.escapeHtml(a.label) : A.escapeHtml(t.agent)) + '</td>' +
+            '<td class="num nowrap left" data-l="When">' + when(t.at) + '</td>' +
+            '<td class="wide">' + (t.reason ? '<button class="tr-reason" aria-expanded="false">' + A.escapeHtml(t.reason) + '</button>' : '') + '</td></tr>';
+        }).join('') + '</tbody></table>' + moreRows('agents', rows)
       : '<div class="empty" style="padding:0 17px 14px">No trades yet' + (pick ? ' for this agent' : '') + '.</div>';
   }
 
   function renderLlmAgents(payload) {
     state.agentsPayload = payload;
     if (!payload.agents.length) {
-      $('agent-cards').innerHTML = '<div class="card"><div class="empty">No LLM agents configured (settings.yaml → llm_agents).</div></div>';
+      $('agent-cards').innerHTML = '<div class="card"><div class="empty">No AI agents are set up (settings.yaml, llm_agents).</div></div>';
       $('agent-detail').innerHTML = '';
       $('agent-trades').innerHTML = '';
       return;
@@ -1024,16 +1206,39 @@
   }
 
   function loadLlmAgents() {
-    return A.get('/api/llm-agents').then(renderLlmAgents)
+    return A.get('/api/llm-agents').then(function (payload) {
+      // an unchanged refresh would fold up the reason being read
+      var key = state.agentFilter + JSON.stringify(payload);
+      if (key === state.agentsKey) { return; }
+      state.agentsKey = key;
+      renderLlmAgents(payload);
+    })
       .catch(function (error) { fail($('agent-cards'), error); });
   }
 
   /* tap a card (or the filter chip) to filter the trades and open the detail; tap again to clear */
   document.addEventListener('click', function (event) {
+    var all = event.target.closest('[data-allrows]');
+    if (all) {
+      state.allRows[all.dataset.allrows] = true;
+      if (all.dataset.allrows === 'history') { loadTradeHistory(); } else { renderAgentTrades(state.agentsPayload); }
+      return;
+    }
+    var reason = event.target.closest('.tr-reason');
+    if (reason) { reason.setAttribute('aria-expanded', String(reason.classList.toggle('open'))); return; }
     var hit = event.target.closest('#llm-agents [data-agent]');
     if (!hit || !state.agentsPayload) { return; }
-    state.agentFilter = state.agentFilter === hit.dataset.agent ? null : hit.dataset.agent;
+    var name = hit.dataset.agent, focused = document.activeElement === hit;
+    state.agentFilter = state.agentFilter === name ? null : name;
     renderLlmAgents(state.agentsPayload);
+    state.agentsKey = null;
+    if (focused) { var card = q('.acard[data-agent="' + name + '"]'); if (card) { card.focus(); } }
+  });
+  document.addEventListener('keydown', function (event) {
+    if ((event.key === 'Enter' || event.key === ' ') && event.target.matches && event.target.matches('.acard')) {
+      event.preventDefault();
+      event.target.click();
+    }
   });
 
   /* ---- autopilot -------------------------------------------------------- */
@@ -1045,11 +1250,13 @@
       button.classList.toggle('on', on);
       button.classList.toggle('off', on && payload.mode === 'off');
     });
-    $('ap-mode-sub').textContent = payload.armed_date
-      ? 'armed for ' + payload.armed_date + ' · decides ' + payload.window.label
-      : (payload.mode === 'continuous' ? 'may enter any day, whenever the guard rails pass' : '');
+    $('ap-mode-help').textContent = {
+      off: 'It makes no trades. You can still trade by hand.',
+      day: 'It may trade' + (payload.armed_date ? ' on ' + shortDate(payload.armed_date) : ' for one day') + ', then turns itself off.',
+      continuous: 'It may trade any day its checks pass, between ' + payload.window.label.replace(' ET', ' New York time') + '.'
+    }[payload.mode] || '';
     $('ap-window').textContent = payload.market.open
-      ? (payload.window.open ? 'window open · ' + payload.market.now_et : 'window ' + payload.window.label)
+      ? (payload.window.open ? 'can buy now' : 'buys ' + payload.window.label)
       : 'market closed';
     $('ap-window').className = 'badge num ' + (payload.window.open ? 'b-acc' : 'b-mut');
 
@@ -1063,7 +1270,7 @@
     });
     $('ap-intents').innerHTML = notTraded
       ? '<div class="empty">The autopilot doesn\'t trade ' + A.escapeHtml(ticker) +
-        ' — it only trades ' + A.escapeHtml(traded.join(', ')) + '.</div>'
+'. It only trades ' + A.escapeHtml(traded.join(', ')) + '.</div>'
       : intents.length
       ? intents.map(function (intent) {
           var badge = A.isNum(intent.confidence_pct)
@@ -1077,8 +1284,8 @@
             '<div class="rt">' + badge + '</div></div>';
         }).join('')
       : '<div class="empty">' + (payload.mode === 'off'
-          ? 'Autopilot is off — no entries will be made.'
-          : 'Market closed — autopilot stands down until the next session.') + '</div>';
+          ? 'It is off, so it will not buy anything.'
+          : 'The market is closed, so it is waiting for the next trading day.') + '</div>';
 
     $('ap-config').innerHTML = payload.config.map(function (row) {
       return '<div class="cfg"><span>' + A.escapeHtml(row.label) + '</span><b class="num">' +
@@ -1096,9 +1303,9 @@
         '<div class="stat"><div class="n">' + A.pct(record.win_rate_pct) + '</div><div class="l">Win rate</div></div>' +
         '<div class="stat"><div class="n">' + record.trades + '</div><div class="l">Trades</div></div>';
       $('ap-record-sub').textContent = 'Best ' + A.signedMoney(record.best) + ' · worst ' +
-        A.signedMoney(record.worst) + ' · avg ' + A.signedMoney(record.avg) + '/trade · today ' +
-        payload.today.trades_today + '/' + payload.today.trades_cap +
-        (payload.today.circuit_breaker ? ' · circuit breaker TRIPPED' : '');
+        A.signedMoney(record.worst) + ' · avg ' + A.signedMoney(record.avg) + ' a trade · ' +
+        payload.today.trades_today + ' of ' + payload.today.trades_cap + ' trades used today' +
+        (payload.today.circuit_breaker ? ' · stopped for today: daily loss limit reached' : '');
     }
   }
 
@@ -1110,24 +1317,22 @@
         (ok ? 'up' : '') + '">' + value + '</b></div>';
     }
     var tText = A.isNum(p.t) ? A.signedNum(p.t) : '—';
-    var edge = A.isNum(p.edge_pct) ? ' (' + A.signedPct(p.edge_pct, 1) +
-      (A.isNum(p.se_pct) ? ' ± ' + p.se_pct.toFixed(1) + '%' : '') + '/day)' : '';
+    var name = A.escapeHtml(p.candidate_label || p.candidate);
     box.innerHTML =
-      '<div class="sub" style="margin-bottom:10px">The autopilot switches to <b>' + A.escapeHtml(p.candidate) +
-        '</b> once the morning family has beaten the coin flip on honest fills (since ' + A.escapeHtml(p.since || '—') +
-        '). Decided in advance; meeting it is the cue to switch, never automatic.</div>' +
-      '<div style="display:flex;flex-direction:column;gap:9px;font-size:13px">' +
-        check(p.checks.days, 'Days traded alongside the coin flip', p.days + ' / ' + p.min_days) +
-        check(p.checks.t, 'Family edge over the coin flip', 't ' + tText + ' / ' + A.signedNum(p.min_t) + edge) +
-        check(p.checks.net, p.candidate + ' beats costs', A.isNum(p.candidate_avg_pnl)
-          ? A.signedMoney(p.candidate_avg_pnl) + '/trade over ' + p.candidate_trades : 'no trades yet') +
+      '<p class="sub">It switches to <b>' + name + '</b> only if all three checks pass. The rule was fixed in advance, and ' +
+        'the switch itself is always your decision.</p>' +
+      '<div class="cfglist">' +
+        check(p.checks.days, 'Days traded alongside the coin flip', p.days + ' of ' + p.min_days) +
+        check(p.checks.t, 'Morning ideas beat the coin flip' + (A.isNum(p.edge_pct) ? ' (now ' + A.signedPct(p.edge_pct, 1) + ' a day)' : ''),
+          'certainty ' + tText + ' of ' + A.signedNum(p.min_t)) +
+        check(p.checks.net, (p.candidate_label || p.candidate) + ' makes money after costs', A.isNum(p.candidate_avg_pnl)
+          ? A.signedMoney(p.candidate_avg_pnl) + ' a trade, ' + p.candidate_trades + ' trades' : 'no trades yet') +
       '</div>' +
-      '<div class="banner ' + (p.met ? 'good' : 'info') + '" style="margin-top:12px">' +
-        (p.met ? 'Rule met — the evidence supports switching the autopilot to ' + A.escapeHtml(p.candidate) + '.'
-               : 'Not met yet — the autopilot stays on its current rule.') + '</div>' +
-      '<div class="sub" style="margin-top:10px">Read this as a loss detector. At the simulated edge ' +
-        '(+2–3% a trade) 40 days pass this rule only about 1 time in 20 even if the edge is real; ' +
-        'a replay on real historical quotes is the test that can confirm one.</div>';
+      '<div class="banner ' + (p.met ? 'good' : 'info') + '">' +
+        (p.met ? 'All checks pass: the evidence supports switching to ' + name + '.'
+               : 'Not met yet, so the autopilot keeps its current rule.') + '</div>' +
+      '<p class="sub">These checks are better at catching a loser than proving a winner. Even a real edge of the expected size ' +
+        'would pass them only about 1 time in 20.</p>';
   }
 
   /* Agents: lab strategies trading their own money, beside the autopilot's
@@ -1135,43 +1340,32 @@
   function renderAgents(p) {
     var box = $('ap-agents');
     if (!p || !(p.agents || []).length) {
-      box.innerHTML = '<div class="empty">No agents configured (settings.yaml → agents).</div>';
+      box.innerHTML = '<div class="empty padded">No rule bots are set up (settings.yaml, agents).</div>';
       return;
     }
-    function cell(value, fmt, toned) {
-      return '<td class="num' + (toned && A.isNum(value) ? ' ' + A.tone(value) : '') + '">' +
+    function cell(value, fmt, toned, label, cls) {
+      return '<td class="num ' + (cls || '') + (toned && A.isNum(value) ? ' ' + A.tone(value) : '') + '" data-l="' + label + '">' +
         (A.isNum(value) ? fmt(value) : '—') + '</td>';
     }
-    var rows = p.agents.map(function (agent) {
-      var sub = [agent.follows];
-      agent.open.forEach(function (o) {
-        sub.push(o.side ? (o.side === 'long' ? 'long ' : 'short ') + o.shares + ' ' + o.ticker + ' shares'
-          : 'holds ' + o.contracts + '× ' + o.ticker + ' ' + o.strike + ' ' + o.option_type);
+    var rows = p.agents.slice().sort(function (a, b) { return (b.return_pct || 0) - (a.return_pct || 0); }).map(function (agent) {
+      var open = agent.open.map(function (o) {
+        return o.side ? (o.side === 'long' ? 'Long ' : 'Short ') + o.shares + ' ' + o.ticker + ' shares'
+          : 'Holds ' + o.contracts + ' × ' + o.ticker + ' ' + o.strike + ' ' + o.option_type;
       });
-      return '<tr><td class="tkcell">' + A.escapeHtml(agent.label) +
-          '<div class="sub">' + A.escapeHtml(sub.join(' · ')) + '</div>' +
-          (agent.about ? '<div class="sub">' + A.escapeHtml(agent.about) + '</div>' : '') + '</td>' +
-        cell(agent.equity, function (v) { return A.money(v); }) +
-        cell(agent.realized, A.signedMoney, true) +
-        cell(agent.return_pct, function (v) { return A.signedPct(v, 1); }, true) +
-        '<td class="num">' + agent.trades + '</td>' +
-        cell(agent.win_rate_pct, A.pct) +
-        cell(agent.avg_pnl, A.signedMoney, true) +
-        cell(agent.today, A.signedMoney, true) +
-        vsCell(agent.return_pct, agent.spy_pct, 'SPY') + vsCell(agent.return_pct, agent.vwce_pct, 'VWCE') + '</tr>';
+      return '<tr><td class="main"><b>' + A.escapeHtml(agent.label) + '</b>' +
+          (agent.about ? '<div class="sub about">' + A.escapeHtml(agent.about) + '</div>' : '') +
+          (open.length ? '<div class="sub"><b>' + A.escapeHtml(open.join(' · ')) + '</b></div>' : '') + '</td>' +
+        cell(agent.return_pct, function (v) { return A.signedPct(v, 1); }, true, 'Return', 'key') +
+        cell(A.isNum(agent.spy_pct) ? agent.return_pct - agent.spy_pct : null, points, true, 'vs SPY') +
+        cell(agent.today, A.signedMoney, true, 'Today') +
+        cell(agent.equity, function (v) { return A.money(v); }, false, 'Balance') +
+        cell(agent.trades, String, false, 'Trades') +
+        cell(agent.win_rate_pct, A.pct, false, 'Win rate') +
+        cell(agent.avg_pnl, A.signedMoney, true, 'Per trade') + '</tr>';
     });
-    var ap = p.autopilot || {};
-    rows.push('<tr class="retired"><td class="tkcell">Autopilot (composite gate)' +
-        '<div class="sub">your account · auto trades' + (p.since ? ' since ' + A.escapeHtml(p.since) : '') + '</div></td>' +
-      '<td class="num">—</td>' + cell(ap.total_pnl, A.signedMoney, true) + '<td class="num">—</td>' +
-      '<td class="num">' + (ap.trades || 0) + '</td>' + cell(ap.win_rate_pct, A.pct) +
-      '<td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>');
-    box.innerHTML = '<table><thead><tr><th>Agent</th><th class="num">Balance</th><th class="num">P&amp;L</th>' +
-      '<th class="num">Return</th><th class="num">Trades</th><th class="num">Win</th>' +
-      '<th class="num">Avg/trade</th><th class="num">Today</th>' +
-      '<th class="num" title="Agent return minus what SPY returned over the same stretch, in percentage points">vs SPY</th>' +
-      '<th class="num" title="Agent return minus VWCE (FTSE All-World, in USD) over the same stretch">vs VWCE</th></tr></thead><tbody>' +
-      rows.join('') + '</tbody></table>';
+    box.innerHTML = '<table class="stack"><thead><tr><th>Bot</th><th class="num">Return</th><th class="num">vs SPY</th>' +
+      '<th class="num">Today</th><th class="num">Balance</th><th class="num">Trades</th><th class="num">Win rate</th>' +
+      '<th class="num">Per trade</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>';
   }
 
   function loadAutopilot() {
@@ -1351,15 +1545,13 @@
     if (alerts.ready) {
       (autopilot.armed || []).forEach(function (row) {
         if (alerts.armed.indexOf(row.ticker) < 0) {
-          fireAlert(row.ticker + ' ARMED',
-            'would buy ' + row.lean + 's now (' + A.pct(row.confidence_pct) +
-            ') — mirror ATM 0DTE ' + row.lean + '.');
+          fireAlert(row.ticker + ': ready to buy',
+            'The autopilot would buy ' + row.lean + 's now (' + A.pct(row.confidence_pct) + ').');
         }
       });
       (autopilot.auto_open || []).forEach(function (row) {
         if (alerts.openIds.indexOf(row.id) < 0) {
-          fireAlert(row.ticker + ' OPENED',
-            row.option_type + ' ' + row.strike + ' just opened — copy now.');
+          fireAlert(row.ticker + ': bought', 'The autopilot bought the ' + row.strike + ' ' + row.option_type + '.');
         }
       });
     }
@@ -1375,7 +1567,7 @@
       var panel = $('wallet-settings');
       panel.hidden = !panel.hidden;
       this.setAttribute('aria-expanded', String(!panel.hidden));
-      if (!panel.hidden && !$('bal-input').value) { $('bal-input').value = state.balance || 0; }
+      if (!panel.hidden && !$('bal-input').value) { $('bal-input').value = Math.round((state.balance || 0) * 100) / 100; }
     });
 
     function setBalance(value) {
@@ -1387,11 +1579,18 @@
       }).catch(function (error) { toast(A.escapeHtml(error.message), 'bad'); });
     }
 
+    function askBalance(value) {
+      if (!window.confirm('Change the paper balance from ' + A.money(state.balance, 2) + ' to ' + A.money(value, 2) +
+          '? The app does not keep the old balance.')) { return; }
+      setBalance(value);
+    }
+
     $('bal-set').addEventListener('click', function () {
-      setBalance(Number($('bal-input').value || 0));
+      if ($('bal-input').value === '') { toast('Enter a balance first.', 'bad'); return; }
+      askBalance(Number($('bal-input').value));
     });
     $('bal-reset').addEventListener('click', function () {
-      setBalance(state.startingBalance || 10000);
+      askBalance(state.startingBalance || 10000);
     });
     $('hist-clear').addEventListener('click', function () {
       if (!window.confirm('Delete every closed trade record? Open positions and the balance are untouched.')) { return; }
@@ -1631,18 +1830,37 @@
       var link = event.target.closest('a[data-p]');
       if (!link) { return; }
       event.preventDefault();
-      showPage(link.dataset.p);
-      window.scrollTo({ top: 0, behavior: 'instant' });
+      openPage(link.dataset.p);
     });
+
+    // every other link or button that opens a page
+    document.addEventListener('click', function (event) {
+      var link = event.target.closest('[data-go]');
+      if (!link) { return; }
+      event.preventDefault();
+      goTo(link);
+    });
+
+    $('home-sort').addEventListener('click', function (event) {
+      var button = event.target.closest('button[data-sort]');
+      if (!button || !state.home) { return; }
+      state.homeSort = button.dataset.sort;
+      renderHomeBots();
+    });
+
+    $('pt-ticker').addEventListener('change', function () { selectTicker(this.value); });
 
     $('senti').addEventListener('click', function (event) {
       var button = event.target.closest('button[data-tk]');
       if (!button) { return; }
       // stay on the current page - it reloads for the picked ticker
-      selectTicker(button.dataset.tk);
+      if (SCOPED_PAGES.indexOf(state.page) >= 0 && state.scope === 'all') {
+        selectTicker(button.dataset.tk, true);
+        setScope('ticker');
+      } else { selectTicker(button.dataset.tk); }
     });
 
-    // "QQQ / All tickers" switches, plus the "show all" link in the positions note
+    // "All" in the ticker picker, plus the "show all" link in the positions note
     document.addEventListener('click', function (event) {
       var button = event.target.closest('button[data-scope]');
       if (button) { setScope(button.dataset.scope); }
@@ -1745,8 +1963,8 @@
       });
       // a tapped notification asks an already-open window to switch page
       navigator.serviceWorker.addEventListener('message', function (event) {
-        if (event.data && event.data.page && q('.page[data-page="' + event.data.page + '"]')) {
-          showPage(event.data.page);
+        if (event.data && event.data.page && isPage(event.data.page)) {
+          openPage(event.data.page);
         }
       });
       if (alerts.notify && window.Notification && Notification.permission === 'granted') {
@@ -1755,18 +1973,24 @@
     }
     try {
       state.ticker = localStorage.getItem('0dte-ticker') || null;
-      if (localStorage.getItem('0dte-scope') === 'all') { state.scope = 'all'; }
-      var page = localStorage.getItem('0dte-page');
-      if (page && q('.page[data-page="' + page + '"]')) { state.page = page; }
+      if (localStorage.getItem('0dte-scope') === 'ticker') { state.scope = 'ticker'; }
+      var bots = localStorage.getItem('0dte-bots');
+      if (BOTS_PAGES.indexOf(bots) >= 0) { state.botsPage = bots; }
+      var page = sessionStorage.getItem('0dte-page');
+      if (page && isPage(page)) { state.page = page; }
     } catch (e) { /* ignore */ }
     var linked = window.location.hash.replace('#', '');
-    if (linked && q('.page[data-page="' + linked + '"]')) {
+    if (linked && isPage(linked)) {
       state.page = linked;
-      history.replaceState(null, '', window.location.pathname + window.location.search);
     }
+    // Back, Forward, or a link to #page typed or tapped while the app is open
+    window.addEventListener('popstate', function () {
+      var page = window.location.hash.replace('#', '') || 'home';
+      if (isPage(page) && page !== state.page) { showPage(page); }
+    });
     if (state.ticker) { selectTicker(state.ticker, true); }
-    renderScope();
     showPage(state.page, true);
+    history.replaceState(null, '', '#' + state.page);
     connectStream();
     // With the stream connected this is only a safety net; without it, it is
     // the update mechanism.
