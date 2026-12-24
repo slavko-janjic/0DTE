@@ -83,6 +83,9 @@ def briefing(db_path: str, config: dict, agent_cfg: dict, portfolio: dict, marke
         if state:
             parts.append("LIVE GAMMA (the worker's latest poll; fresher than the market card)\n"
                          + "\n".join(json.dumps(s) for s in state))
+    if "forum" in agent_cfg.get("briefing_extras", []):
+        from agents.forum import trader_briefing
+        parts.append(trader_briefing(db_path, config, now))
     cards = dstore.latest_digests(db_path)
     order = agent_cfg.get("digests", ["market", "calendar", "news", "crowd", "filings"])
     for kind in order:

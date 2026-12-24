@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 
 from config import check_database_location, database_path, load_settings, poll_interval_seconds
 from storage import db as storage
-from webapi import home, live, llm_agents, market, payloads, push
+from webapi import forum, home, live, llm_agents, market, payloads, push
 
 log = logging.getLogger(__name__)
 
@@ -180,6 +180,12 @@ def get_market() -> dict:
 def get_llm_agents() -> dict:
     """The Agents page: each LLM agent's book, wake-ups, journal, rejections."""
     return llm_agents.agents_payload(db_path, config)
+
+
+@app.get("/api/forum")
+def get_forum(days: int = Query(7, ge=1, le=90)) -> dict:
+    """The Forum page: journals, the agents' discussion and the rule bots' trades."""
+    return forum.forum_payload(db_path, config, days)
 
 
 @app.get("/api/calibration/{ticker}")

@@ -219,14 +219,14 @@ def test_build_all_respects_card_list(tmp_path):
 def test_complete_logs_usage(tmp_path, monkeypatch):
     path = make_db(tmp_path)
 
-    async def ok(prompt, system, model, timeout):
+    async def ok(prompt, system, model, timeout, effort):
         return client.LlmResult("hi", model, {"input_tokens": 100, "output_tokens": 20,
                                               "cache_read_input_tokens": 5}, 0.002, 1200)
 
     monkeypatch.setattr(client, "_query", ok)
     assert client.complete("p", system="s", model="haiku", purpose="digest:news", db_path=path).text == "hi"
 
-    async def bad(prompt, system, model, timeout):
+    async def bad(prompt, system, model, timeout, effort):
         raise client.LlmError("boom")
 
     monkeypatch.setattr(client, "_query", bad)

@@ -190,6 +190,12 @@ def test_market_page_endpoint(client):
     assert set(body) >= {"cards", "feeds", "crowd", "usage_24h", "schedule"}
 
 
+def test_forum_endpoint(client):
+    body = client.get("/api/forum").json()
+    assert body["threads"] == [] and body["discussion"]["enabled"] and "forum" in body["writers"]
+    assert client.get("/api/forum?days=0").status_code == 422
+
+
 def test_llm_agents_endpoint(client):
     body = client.get("/api/llm-agents").json()
     assert "agents" in body

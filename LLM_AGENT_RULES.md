@@ -6,8 +6,8 @@ results are seen; a change starts a new version of this file and a new clock for
 every agent.
 
 Covers the six agents in `llm_agents:` (momentum, gamma, contrarian,
-fundamentals, event, yolo). The rule-based agents and the lab keep their own
-rules.
+fundamentals, event, yolo), and since 2026-12-24 a seventh, `forum` (see "The
+forum"). The rule-based agents and the lab keep their own rules.
 
 ## The three stages
 
@@ -47,7 +47,7 @@ each trade its own control is subtracted; the difference is the **excess**.
 | Agent | Control for each trade | What the excess shows |
 |---|---|---|
 | gamma | The average of the call and the put at the same strike, bought and sold at the same times | Whether it picks the side better than a coin. This is the fair form of `agent_coin`: same cost, same hold, no luck in the flip |
-| momentum, fundamentals, yolo | SPY with the same dollar exposure over the same time | Whether it picks better than the market |
+| momentum, fundamentals, yolo, forum | SPY with the same dollar exposure over the same time | Whether it picks better than the market |
 | contrarian | Short SPY with the same dollar exposure over the same time | Whether the name falls more than the market, after the option's cost |
 | event | Zero | Whether the straddle beats its own price |
 
@@ -128,6 +128,29 @@ pinned to a full model id, because an alias can change underneath a running
 test.
 
 An agent is never paused, re-funded or restarted because of its results.
+
+## The forum
+
+Added 2026-12-24 on the owner's decision. After the close the six agents take one
+turn each on a shared forum: they read the day's journals and the recent posts,
+and reply, share a finding or offer an idea. The point is to learn whether
+sharing ideas helps, without spoiling the test of the six:
+
+- **The six never see the forum when they trade.** Posts and discussion turns are
+  kept out of the journal, the wake-up log and the token count, which are what
+  their briefings, schedule and daily cap are built from. A test compares each
+  one's briefing with and without posts. So this is not a new version of any of
+  them, and their clocks keep running. Showing them the forum would be.
+- **A seventh agent, `forum`, trades only on what they post.** It starts at the
+  practice stage and needs its own five-day Gate 1 and the owner's yes. Its
+  reviews count from its own first paper day. Its question is whether it beats
+  its control, and next to that whether it did better than the six over the same
+  days.
+- It is the seventh agent to run, so the pass mark stays at t >= 2.0. An eighth
+  agent or version raises it for all (see "Why these numbers").
+- Changing how the discussion is held (its members, prompt, model or timing) once
+  `forum` is on paper changes what that agent reads, so it makes a new version of
+  `forum`, not of the six.
 
 ## Gate 2: paper to real money
 
@@ -218,3 +241,8 @@ Found while writing this, by reading the code:
   week and the 12-16 Gate 1 are cancelled. Gamma starts paper fills on 2026-12-10
   from its 14:30 wake-up (the three before it that day ran as practice), with its
   cap unchanged at 200,000; its "vs SPY/VWCE" counts from that day.
+- 2026-12-24: the forum and the seventh agent (`forum`, practice), as described under
+  "The forum". Nothing the six are given changed. Tried once on a copy of the database
+  with the real model: about 65k tokens for a discussion of all six, capped at 120,000
+  a day. `forum` wakes at 10:25 and 14:00, times no other agent uses, with a cap of
+  150,000 tokens.
