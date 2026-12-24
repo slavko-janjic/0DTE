@@ -50,7 +50,8 @@ TONE_BY_DIRECTION = {"bullish": "up", "bearish": "down", "neutral": "flat"}
 LEAN_BY_DIRECTION = {"bullish": "call", "bearish": "put"}
 
 # per-trade profit-target / stop-loss choices offered in the UI; None = off
-EXIT_PCT_OPTIONS = [None, 5, 10, 20, 30, 40, 50]
+# (35 is the autopilot's own stop: a list without it showed "Off", and saved it)
+EXIT_PCT_OPTIONS = [None, 5, 10, 20, 30, 35, 40, 50]
 
 
 # --- small shared helpers -------------------------------------------------

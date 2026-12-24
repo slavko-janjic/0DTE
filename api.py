@@ -249,8 +249,9 @@ def post_close(position_id: int) -> dict:
 
 @app.post("/api/position/{position_id}/targets")
 def post_targets(position_id: int, request: TargetsRequest) -> dict:
+    # only the fields the page sent: null means "off", absent means "leave it"
     result = _ok_or_400(live.set_targets(
-        db_path, position_id, request.profit_target_pct, request.stop_loss_pct))
+        db_path, position_id, **request.model_dump(exclude_unset=True)))
     result["positions"] = payloads.positions_payload(db_path, config)
     return result
 

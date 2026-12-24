@@ -227,14 +227,26 @@ def close_position(db_path: str, config: dict, position_id: int) -> dict:
                        f"@ ${exit_price:.2f} (P&L ${pnl:+,.0f})"}
 
 
-def set_targets(db_path: str, position_id: int, profit_target_pct: float | None,
-                stop_loss_pct: float | None) -> dict:
+_KEEP = object()        # "not sent": distinct from None, which turns a target off
+
+
+def set_targets(db_path: str, position_id: int, profit_target_pct=_KEEP,
+                stop_loss_pct=_KEEP) -> dict:
     """Profit target is stored positive, stop loss negative - the UI sends both
-    as magnitudes, so the sign is applied here in one place."""
-    if not any(row["id"] == position_id for row in storage.get_open_positions(db_path)):
+    as magnitudes, so the sign is applied here in one place. Only what is
+    passed changes: moving the target must never drop the stop."""
+    position = next((row for row in storage.get_open_positions(db_path)
+                     if row["id"] == position_id), None)
+    if position is None:
         return {"ok": False, "message": "That position is no longer open."}
-    target = abs(profit_target_pct) if profit_target_pct is not None else None
-    stop = -abs(stop_loss_pct) if stop_loss_pct is not None else None
+    if profit_target_pct is _KEEP:
+        target = position["profit_target_pct"]
+    else:
+        target = abs(profit_target_pct) if profit_target_pct is not None else None
+    if stop_loss_pct is _KEEP:
+        stop = position["stop_loss_pct"]
+    else:
+        stop = -abs(stop_loss_pct) if stop_loss_pct is not None else None
     storage.set_position_exit_targets(db_path, position_id, target, stop)
     return {"ok": True, "profit_target_pct": target, "stop_loss_pct": stop}
 
