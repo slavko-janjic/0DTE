@@ -233,7 +233,7 @@
   }
 
   function optionMarkup(options, selected, sign) {
-    return options.map(function (value) {
+    return A.exitChoices(options, selected).map(function (value) {
       var label = value === null ? 'Off' : (sign < 0 ? A.MINUS : '+') + value + '%';
       var chosen = (value === null && selected === null) || (value !== null && selected === value);
       return '<option value="' + (value === null ? '' : value) + '"' + (chosen ? ' selected' : '') +
@@ -1704,13 +1704,11 @@
       var select = event.target.closest('select[data-target]');
       if (!select) { return; }
       var row = select.closest('tr');
-      var value = function (kind) {
-        var node = q('select[data-target="' + kind + '"]', row);
-        return node.value === '' ? null : Number(node.value);
-      };
-      A.post('/api/position/' + row.dataset.id + '/targets', {
-        profit_target_pct: value('profit'), stop_loss_pct: value('stop')
-      }).then(function () {
+      // send only the one that changed, so the other can't be lost
+      var change = {};
+      change[select.dataset.target === 'profit' ? 'profit_target_pct' : 'stop_loss_pct'] =
+        select.value === '' ? null : Number(select.value);
+      A.post('/api/position/' + row.dataset.id + '/targets', change).then(function () {
         select.classList.toggle('set', select.value !== '');
         toast('Exit targets updated.', 'good');
       }).catch(function (error) { toast(A.escapeHtml(error.message), 'bad'); });

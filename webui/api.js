@@ -96,7 +96,17 @@
       .replace(/"/g, '&quot;');
   }
 
+  /* An exit dropdown's choices, always including the value in force: a value
+     missing from the list would show as "Off". */
+  function exitChoices(options, selected) {
+    if (!isNum(selected) || options.indexOf(selected) >= 0) { return options; }
+    return options.concat([selected]).sort(function (a, b) {
+      return (a === null ? -1 : a) - (b === null ? -1 : b);
+    });
+  }
+
   global.API = {
+    exitChoices: exitChoices,
     get: get, post: post, poll: poll,
     money: money, signedMoney: signedMoney, pct: pct, signedPct: signedPct,
     num: num, signedNum: signedNum, tone: tone, isNum: isNum,

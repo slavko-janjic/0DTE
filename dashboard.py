@@ -52,7 +52,7 @@ CATEGORY_INFO = {
 DIRECTION_COLOR = {"bullish": "#2ecc71", "bearish": "#e74c3c", "neutral": "#95a5a6"}
 DIRECTION_ICON = {"bullish": "trending_up", "bearish": "trending_down", "neutral": "trending_flat"}
 # per-trade profit-target / stop-loss choices; None = that auto-exit is off
-EXIT_PCT_OPTIONS = [None, 5, 10, 20, 30, 40, 50]
+EXIT_PCT_OPTIONS = [None, 5, 10, 20, 30, 35, 40, 50]
 
 config = load_settings()
 db_path = database_path(config)

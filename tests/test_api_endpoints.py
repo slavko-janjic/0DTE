@@ -61,6 +61,22 @@ def test_targets_on_a_missing_position_is_a_400(client):
     assert response.status_code == 400
 
 
+def test_targets_only_touch_the_field_that_was_sent(client, monkeypatch):
+    import api
+    seen = {}
+
+    def fake(_db, _position_id, **sent):
+        seen.update(sent)
+        return {"ok": False, "message": "stop here"}
+
+    monkeypatch.setattr(api.live, "set_targets", fake)
+    client.post("/api/position/1/targets", json={"profit_target_pct": 50})
+    assert seen == {"profit_target_pct": 50}
+    seen.clear()
+    client.post("/api/position/1/targets", json={"stop_loss_pct": None})   # "Off" is a choice
+    assert seen == {"stop_loss_pct": None}
+
+
 def test_frontend_is_served_from_the_same_origin(client):
     assert "0DTE Console" in client.get("/").text
     assert client.get("/app.js").status_code == 200

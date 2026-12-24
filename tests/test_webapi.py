@@ -5,17 +5,21 @@ These mirror what tests/ already does for the domain layer - a temp database,
 no network - so the same numbers the Streamlit dashboard showed are asserted on
 the JSON side too.
 """
+import ast
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+import yaml
 
 from paper_trading import engine
 from storage import db as storage
 from webapi import live, payloads
 
 MARKET_TZ = ZoneInfo("America/New_York")
+ROOT = Path(__file__).parent.parent
 
 
 def make_config(tmp_path) -> dict:
@@ -362,6 +366,37 @@ def test_set_targets_stores_the_stop_as_a_negative(db, config):
     position = storage.get_open_positions(db)[0]
     assert position["profit_target_pct"] is None
     assert position["stop_loss_pct"] is None
+
+
+def test_changing_one_target_leaves_the_other_alone(db, config):
+    position_id = engine.buy(db, "QQQ", "call", 721.0, "2099-01-02", 1.40, 1, 0.4)
+    storage.set_position_exit_targets(db, position_id, 50, -35)
+
+    live.set_targets(db, position_id, profit_target_pct=30)
+    position = storage.get_open_positions(db)[0]
+    assert (position["profit_target_pct"], position["stop_loss_pct"]) == (30, -35)
+
+    live.set_targets(db, position_id, stop_loss_pct=20)
+    position = storage.get_open_positions(db)[0]
+    assert (position["profit_target_pct"], position["stop_loss_pct"]) == (30, -20)
+
+
+def test_the_autopilots_own_exits_are_offered_as_choices(db):
+    """A dropdown without the stop in force shows "Off" - and saves it."""
+    with open(ROOT / "config" / "settings.yaml", encoding="utf-8") as handle:
+        autopilot = yaml.safe_load(handle)["autopilot"]
+    for options in (payloads.EXIT_PCT_OPTIONS, _dashboard_exit_options()):
+        assert autopilot["profit_target_pct"] in options
+        assert abs(autopilot["stop_loss_pct"]) in options
+
+
+def _dashboard_exit_options():
+    """The Streamlit rollback's own list, read without running the page."""
+    with open(ROOT / "dashboard.py", encoding="utf-8") as handle:
+        for node in ast.parse(handle.read()).body:
+            if isinstance(node, ast.Assign) and node.targets[0].id == "EXIT_PCT_OPTIONS":
+                return ast.literal_eval(node.value)
+    raise AssertionError("dashboard.py has no EXIT_PCT_OPTIONS")
 
 
 def test_set_autopilot_mode_arms_a_day_session(db, config):
