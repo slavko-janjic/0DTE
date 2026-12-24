@@ -7,7 +7,7 @@ position already carries entry/exit price and realized P&L.
 import json
 
 from paper_trading.costs import round_trip_fees
-from storage import agent_journal, agent_ledger, digests, feeds, shares
+from storage import agent_journal, agent_ledger, digests, feeds, forum, shares
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -359,6 +359,7 @@ def init_db(path: str | Path) -> None:
         agent_ledger.create_tables(conn)  # LLM agents' books (storage/agent_ledger.py)
         agent_journal.create_tables(conn)  # LLM agents' journal + run log
         shares.create_tables(conn)  # the paper shares bot (storage/shares.py)
+        forum.create_tables(conn)  # the AI agents' after-hours discussion (storage/forum.py)
         conn.commit()
 
 

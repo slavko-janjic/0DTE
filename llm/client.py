@@ -50,13 +50,14 @@ class LlmResult:
     duration_ms: int
 
 
-async def _query(prompt: str, system: str, model: str, timeout: float) -> LlmResult:
+async def _query(prompt: str, system: str, model: str, timeout: float, effort: str | None = None) -> LlmResult:
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, query
     with tempfile.TemporaryDirectory(prefix="0dte-llm-") as empty:
         options = ClaudeAgentOptions(
             model=model, system_prompt=system, tools=[], allowed_tools=[], max_turns=1,
             cwd=empty, **lean_options(),
-            thinking={"type": "disabled"})    # short cards: thinking only burns output tokens
+            # short cards: thinking only burns output tokens, so it is off unless asked for
+            **({"effort": effort} if effort else {"thinking": {"type": "disabled"}}))
         parts, result = [], None
         started = time.monotonic()
 
@@ -80,11 +81,12 @@ async def _query(prompt: str, system: str, model: str, timeout: float) -> LlmRes
 
 
 def complete(prompt: str, *, system: str, model: str, purpose: str, db_path: str,
-             timeout: float = 180) -> LlmResult:
-    """Run one prompt and return the text; logs usage either way. Raises
-    LlmError (or the SDK's own error, e.g. CLI not found) on failure."""
+             timeout: float = 180, effort: str | None = None) -> LlmResult:
+    """Run one prompt and return the text; logs usage either way. `effort` turns
+    thinking on at that level. Raises LlmError (or the SDK's own error, e.g. CLI
+    not found) on failure."""
     try:
-        res = asyncio.run(_query(prompt, system, model, timeout))
+        res = asyncio.run(_query(prompt, system, model, timeout, effort))
     except Exception as exc:
         store.log_llm_usage(db_path, purpose, model=model, usage=None, cost_usd=None,
                             duration_ms=None, ok=False, error=str(exc)[:500])

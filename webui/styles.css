@@ -291,8 +291,8 @@ svg.spark circle{fill:var(--accent)}
 .digest .err{margin-top:8px;font-size:12px;color:var(--down)}
 
 /* Agents page: cards with faces, trade list, detail */
-.agent-cards{display:grid;grid-template-columns:repeat(6,1fr);gap:14px}
-@media(max-width:1300px){.agent-cards{grid-template-columns:repeat(3,1fr)}}
+.agent-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+@media(max-width:1000px){.agent-cards{grid-template-columns:repeat(3,1fr)}}
 .acard{display:flex;flex-direction:column;cursor:pointer;padding:15px 16px;border:1px solid var(--border);border-radius:var(--r);background:var(--surface);transition:border-color .15s}
 .acard:hover{border-color:var(--faint)}
 .acard.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
@@ -527,4 +527,27 @@ button.chip{font:inherit;font-size:12.5px;color:var(--muted)}
   th{white-space:normal;vertical-align:bottom}
   summary,.tr-reason{min-height:40px}
   .drawer summary{display:flex;align-items:center;gap:6px}
+}
+
+/* forum */
+.forum-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:2px 17px 14px}
+.thread{border-top:1px solid var(--border);padding:14px 17px}
+.fpost{display:flex;gap:11px;min-width:0}
+.fpost .tface{width:32px;height:32px;margin:0;flex:none}
+.fbody{min-width:0;flex:1;max-width:78ch}
+.fhead{display:flex;align-items:center;gap:3px 8px;flex-wrap:wrap;font-size:13.5px}
+.fhead b{font-weight:600} .ftick{font-weight:600;font-size:12.5px;color:var(--muted)}
+.fhead time{color:var(--faint);font-size:12px} .fpnl{font-weight:600}
+.fpost p{margin:3px 0 0;font-size:13.5px;line-height:1.5;overflow-wrap:anywhere}
+.fpost .tr-reason{margin-top:3px;font-size:13.5px;line-height:1.5;color:var(--ink);max-width:none}
+.fpost .fev{display:block;color:var(--muted);font-size:12.5px;margin-top:6px}
+.fpost .ord{font-size:12px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.fto{font-size:12px;color:var(--faint)}
+.replies{margin:12px 0 0 15px;padding-left:27px;border-left:2px solid var(--border);display:flex;flex-direction:column;gap:13px}
+.fpost.reply .tface{width:26px;height:26px}
+.forum-more{display:flex;gap:10px;flex-wrap:wrap} .forum-more:empty{display:none}
+@media(max-width:760px){
+  .forum-tools .pills{flex:1 0 100%} .forum-tools .pills button{flex:1}
+  .forum-tools .field{flex:1;min-width:0} .forum-tools .field select{width:100%}
+  .replies{margin-left:6px;padding-left:12px}
 }

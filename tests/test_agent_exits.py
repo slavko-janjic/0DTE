@@ -264,7 +264,7 @@ def test_the_shipped_settings_carry_what_the_rules_need():
     agents = {a["name"]: a for a in load_settings()["llm_agents"]}
     assert {n: a["control"] for n, a in agents.items()} == {
         "gamma": "coin", "event": "event", "momentum": "spy", "contrarian": "spy",
-        "fundamentals": "spy", "yolo": "spy"}
+        "fundamentals": "spy", "yolo": "spy", "forum": "spy"}
     assert agents["gamma"]["flat_by_minutes"] == 30
     assert {a["model"] for a in agents.values()} == {"claude-sonnet-5-5"}       # a full id, not an alias
 

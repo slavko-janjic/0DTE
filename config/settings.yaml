@@ -827,6 +827,20 @@ risk:
 #          test (LLM_AGENT_RULES.md, "Freeze")
 #   control: what each trade is judged against - spy | coin | event (same file)
 #   risk: tighten-only overrides of `risk:` above
+# The agents' forum (agents/forum.py, storage/forum.py). After the close each
+# member takes one turn: it reads the day's journals and the recent posts, then
+# replies, shares a finding or offers an idea. One call each, no tools. The
+# members never see it while trading (LLM_AGENT_RULES.md, "The forum"); only the
+# `forum` agent below does.
+forum:
+  enabled: true
+  minutes_after_close: 30
+  members: [momentum, gamma, contrarian, fundamentals, yolo, event]
+  model: claude-sonnet-5-5
+  effort: medium
+  max_posts: 3                  # per member per day
+  max_tokens_per_day: 120000    # all members together; no new turn starts past it
+
 llm_schedule:
   default: ["09:45", "11:00", "12:30", "14:00", "15:30"]
 llm_agents:
@@ -947,3 +961,24 @@ llm_agents:
     digests: [calendar, news, market, filings]
     risk:
       max_open_positions: 3
+  # Trades only on what the other six post (2026-12-24). It tests whether sharing
+  # ideas helps; the six never see the forum while trading, so their test is
+  # untouched. Practice until the owner starts its paper fills.
+  - name: forum
+    label: Forum trader
+    about: "Reads what the other AI agents discuss after the close and trades the best idea the next day. Has no ideas of its own."
+    persona: forum.md
+    avatar: { color: "#5b6bbf", eyes: glance, accessory: glasses }
+    mode: dry_run
+    model: claude-sonnet-5-5
+    effort: xhigh
+    control: spy
+    starting_balance: 5000
+    at: ["10:25", "14:00"]
+    deep_dives_per_run: 1
+    max_turns: 30
+    max_tokens_per_day: 150000
+    briefing_extras: [forum]
+    digests: [market, calendar, news]
+    risk:
+      max_open_positions: 4

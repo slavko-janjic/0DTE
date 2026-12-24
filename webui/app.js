@@ -20,6 +20,7 @@
     scope: 'all',
     tickers: [],
     botsPage: 'autopilot',     // the Bots view last looked at
+    forum: { view: 'all', bot: '', ticker: '', quiet: false, days: 7 },
     homeSort: 'return_pct',
     allRows: {},               // long tables shown in full
     labEra: 'honest',     // 'honest' (since the fill fix) | 'delayed' (before it)
@@ -106,10 +107,10 @@
   /* ---- routing ------------------------------------------------------- */
 
   var TITLES = {
-    home: 'Home', trades: 'Trades', autopilot: 'Bots', rulebots: 'Bots', agents: 'Bots', market: 'Market',
+    home: 'Home', trades: 'Trades', autopilot: 'Bots', rulebots: 'Bots', agents: 'Bots', forum: 'Bots', market: 'Market',
     signals: 'Signals', lab: 'Lab', cost: 'Cost', tuning: 'Tuning', more: 'More'
   };
-  var BOTS_PAGES = ['autopilot', 'rulebots', 'agents'];     // one tab, three views
+  var BOTS_PAGES = ['autopilot', 'rulebots', 'agents', 'forum'];     // one tab, four views
   var RESEARCH_PAGES = ['signals', 'lab', 'cost', 'tuning'];
   var SCOPED_PAGES = ['trades', 'autopilot', 'lab'];        // one ticker or all of them
   var TICKER_PAGES = ['signals', 'cost', 'tuning'];         // always one ticker
@@ -175,6 +176,7 @@
     else if (state.page === 'signals') { loadSignal(); loadHistory(); }
     else if (state.page === 'market') { loadMarket(); }
     else if (state.page === 'agents') { loadLlmAgents(); }
+    else if (state.page === 'forum') { loadForum(); }
     else if (state.page === 'lab') { loadLab(); }
     else if (state.page === 'cost') { loadCost(); }
     else if (state.page === 'trades') { loadSignal(); loadPositions(); loadTradeHistory(); loadCalendar(); }
@@ -1166,6 +1168,112 @@
     })
       .catch(function (error) { fail($('agent-cards'), error); });
   }
+
+  /* ---- Forum ------------------------------------------------------------ */
+
+  /* One post: an agent's journal entry, something it said after the close, or a
+     rule bot's trade. `small` is a reply inside a thread. */
+  function forumPost(t, writers, small, author) {
+    var w = writers[t.by] || { label: t.by, kind: '' };
+    var orders = (t.orders || []).map(function (o) { return '<div class="ord">' + A.escapeHtml(orderLine(o)) + '</div>'; }).join('');
+    var plan = [t.stop != null ? 'stop ' + t.stop : null, t.target != null ? 'target ' + t.target : null,
+      t.hold_until ? 'hold until ' + A.day(t.hold_until) : null, t.confidence != null && !t.quiet && t.kind !== 'No trade' ? t.confidence + '% sure' : null]
+      .filter(Boolean).join(' · ');
+    var long = t.id.charAt(0) === 'J';
+    return '<div class="fpost' + (small ? ' reply' : '') + '">' + botIcon({ avatar: w.avatar, mood: 'neutral', kind: w.kind }) +
+      '<div class="fbody"><div class="fhead"><b>' + A.escapeHtml(w.label) + '</b><span class="badge b-mut">' + A.escapeHtml(t.kind) + '</span>' +
+        (t.ticker ? '<span class="ftick">' + A.escapeHtml(t.ticker) + '</span>' : '') +
+        (A.isNum(t.pnl) ? '<span class="num fpnl ' + A.tone(t.pnl) + '">' + A.signedMoney(t.pnl) + '</span>' : '') +
+        '<time class="num" datetime="' + A.escapeHtml(t.at) + '">' + when(t.at) + '</time></div>' +
+      (small && t.to && t.to !== author ? '<div class="fto">to ' + A.escapeHtml((writers[t.to] || { label: t.to }).label) + '</div>' : '') +
+      (long ? '<button class="tr-reason" aria-expanded="false">' + A.escapeHtml(t.text) +
+          (t.evidence ? '<span class="fev">' + A.escapeHtml(t.evidence) + '</span>' : '') + '</button>'
+        : '<p>' + A.escapeHtml(t.text) + '</p>') +
+      (plan ? '<div class="ord">' + A.escapeHtml(plan.charAt(0).toUpperCase() + plan.slice(1)) + '</div>' : '') + orders + '</div></div>';
+  }
+
+  function forumMatches(t, f) {
+    var all = [t].concat(t.replies);
+    if (f.bot && !all.some(function (p) { return p.by === f.bot; })) { return false; }
+    if (f.ticker && !all.some(function (p) { return p.ticker === f.ticker; })) { return false; }
+    if (f.view === 'talk') { return t.replies.length > 0 || t.id.charAt(0) === 'P'; }
+    if (f.view === 'trades') { return t.id.charAt(0) === 'T' || (t.orders || []).length > 0; }
+    return true;
+  }
+
+  function options(select, first, rows, value) {
+    select.innerHTML = '<option value="">' + first + '</option>' + rows.map(function (r) {
+      return '<option value="' + A.escapeHtml(r[0]) + '">' + A.escapeHtml(r[1]) + '</option>';
+    }).join('');
+    select.value = value;
+  }
+
+  function renderForum(payload) {
+    var f = state.forum, writers = payload.writers, talk = payload.discussion;
+    $('forum-sub').textContent = 'What every bot did and why, in New York time.' + (talk.enabled
+      ? ' The AI agents discuss it after the close' + (talk.last ? ' (last on ' + A.day(talk.last.day) + ')' : '') +
+        '. Only the Forum trader reads this before trading.' : '');
+    var names = {}, tickers = {};
+    payload.threads.forEach(function (t) {
+      [t].concat(t.replies).forEach(function (p) { names[p.by] = 1; if (p.ticker) { tickers[p.ticker] = 1; } });
+    });
+    if (f.bot) { names[f.bot] = 1; }
+    if (f.ticker) { tickers[f.ticker] = 1; }
+    options($('forum-bot'), 'All bots', Object.keys(names).map(function (n) { return [n, (writers[n] || { label: n }).label]; })
+      .sort(function (a, b) { return a[1].localeCompare(b[1]); }), f.bot);
+    options($('forum-ticker'), 'All tickers', Object.keys(tickers).sort().map(function (t) { return [t, t]; }), f.ticker);
+    qa('#forum-view button').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.view === f.view);
+      b.setAttribute('aria-pressed', String(b.dataset.view === f.view));
+    });
+
+    var hits = payload.threads.filter(function (t) { return forumMatches(t, f); });
+    var quiet = hits.filter(function (t) { return t.quiet; }).length;
+    var rows = f.quiet ? hits : hits.filter(function (t) { return !t.quiet; });
+    var html = rows.map(function (t) {
+      return '<article class="thread">' + forumPost(t, writers, false) + (t.replies.length ? '<div class="replies">' +
+        t.replies.map(function (r) { return forumPost(r, writers, true, t.by); }).join('') + '</div>' : '') + '</article>';
+    }).join('');
+    if (!rows.length) {
+      html = '<div class="empty padded">' + (f.view === 'talk' && !talk.last
+        ? 'No discussion yet. The first one is ' + talk.minutes_after_close + ' minutes after the next close.'
+        : 'Nothing here in the last ' + payload.days + ' days.') + '</div>';
+    }
+    $('forum-feed').innerHTML = html + '<div class="cardfoot forum-more">' +
+      (quiet ? '<button class="btn ghost small" data-forum="quiet">' + (f.quiet ? 'Hide' : 'Show') + ' ' + quiet + ' “no trade” posts</button>' : '') +
+      (payload.days < 90 ? '<button class="btn ghost small" data-forum="older">Show older</button>' : '') + '</div>';
+  }
+
+  function loadForum() {
+    var days = state.forum.days;
+    return A.get('/api/forum?days=' + days).then(function (payload) {
+      if (days !== state.forum.days) { return; }
+      var key = JSON.stringify(payload);
+      if (key === state.forumKey) { return; }        // an unchanged refresh would fold up the post being read
+      state.forumKey = key;
+      state.forumPayload = payload;
+      renderForum(payload);
+    }).catch(function (error) { fail($('forum-feed'), error); });
+  }
+
+  function setForum(key, value) {
+    state.forum[key] = value;
+    if (state.forumPayload) { renderForum(state.forumPayload); }
+  }
+  $('forum-view').addEventListener('click', function (event) {
+    var b = event.target.closest('[data-view]');
+    if (b) { setForum('view', b.dataset.view); }
+  });
+  $('forum-bot').addEventListener('change', function () { setForum('bot', this.value); });
+  $('forum-ticker').addEventListener('change', function () { setForum('ticker', this.value); });
+  $('forum-feed').addEventListener('click', function (event) {
+    var b = event.target.closest('[data-forum]');
+    if (!b) { return; }
+    if (b.dataset.forum === 'quiet') { setForum('quiet', !state.forum.quiet); return; }
+    state.forum.days = state.forum.days < 30 ? 30 : 90;
+    b.disabled = true;
+    loadForum();
+  });
 
   /* tap a card (or the filter chip) to filter the trades and open the detail; tap again to clear */
   document.addEventListener('click', function (event) {

@@ -4,6 +4,7 @@ own scheduled task (0DTE-Agents) beside the worker and the feeds runner.
     python agent_runner.py                       # loop forever (the scheduled task)
     python agent_runner.py --run momentum        # one wake-up now, in the agent's mode
     python agent_runner.py --run momentum --dry-run   # one wake-up, never fills
+    python agent_runner.py --forum               # hold the last session's discussion now
 
 Each agent has a `mode`: off (never runs), dry_run (decides and journals;
 orders are checked against live quotes and the risk gate but never filled),
@@ -12,6 +13,10 @@ daily token cap per agent (`max_tokens_per_day`) skips further runs once hit.
 
 A watcher thread runs every minute beside the wake-ups: it enforces the stops
 the agents wrote in their journals and records each book's close.
+
+After the close the agents hold their daily discussion on the forum
+(agents/forum.py), one turn each. It trades nothing and no member sees it while
+trading.
 """
 from __future__ import annotations
 
@@ -29,6 +34,7 @@ from zoneinfo import ZoneInfo
 
 import scheduling
 import single_instance
+from agents import forum
 from agents.runner import agent_mode, run_agent
 from broker import exits, service
 from config import DatabaseNotMigrated, check_database_location, database_path, load_settings
@@ -144,8 +150,9 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--run", metavar="AGENT", help="one wake-up of this agent now, then exit")
     p.add_argument("--dry-run", action="store_true", help="with --run: never fill, whatever the config says")
+    p.add_argument("--forum", action="store_true", help="hold the discussion about the last session now, then exit")
     args = p.parse_args()
-    _setup_logging(to_file=not args.run)
+    _setup_logging(to_file=not (args.run or args.forum))
     config = load_settings()
     db_path = database_path(config)
     try:
@@ -170,6 +177,13 @@ def main() -> None:
                       + (f"\n  orders: {e['orders_json']}" if e["orders_json"] else ""))
         return
 
+    if args.forum:
+        import worker
+        day = worker.last_completed_session(config)
+        for agent in forum.speaking_order(config, day):
+            print(forum.take_turn(db_path, config, agent, day))
+        return
+
     try:
         _lock = single_instance.acquire(LOCK_PORT)  # noqa: F841
     except single_instance.AlreadyRunning as exc:
@@ -183,6 +197,8 @@ def main() -> None:
             config = load_settings()
             for agent in due_agents(db_path, config, datetime.now(timezone.utc)):
                 run_agent(db_path, config, agent)
+            while forum.run_due(db_path, config, datetime.now(timezone.utc)):
+                pass
         except Exception:  # noqa: BLE001
             log.exception("agent cycle failed")
         time.sleep(TICK_SECONDS)
