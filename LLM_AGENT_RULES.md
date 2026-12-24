@@ -146,6 +146,13 @@ sharing ideas helps, without spoiling the test of the six:
   reviews count from its own first paper day. Its question is whether it beats
   its control, and next to that whether it did better than the six over the same
   days.
+- **A quant opens and closes the discussion.** It has no account and never trades,
+  so it is not an agent under test and doesn't count towards K. It posts a
+  scoreboard computed from the books, checks the day's claims against the records,
+  and reviews the losing trades after the week's last session. A check is posted
+  only if both its quotes, the claim and the record, are really there. It may
+  propose a test; a rule changes only after a test on new data, with the bar
+  written down first. The six don't see it when they trade.
 - It is the seventh agent to run, so the pass mark stays at t >= 2.0. An eighth
   agent or version raises it for all (see "Why these numbers").
 - Changing how the discussion is held (its members, prompt, model or timing) once
@@ -246,3 +253,10 @@ Found while writing this, by reading the code:
   with the real model: about 65k tokens for a discussion of all six, capped at 120,000
   a day. `forum` wakes at 10:25 and 14:00, times no other agent uses, with a cap of
   150,000 tokens.
+- 2026-12-24: the quant joins the forum, before the practice week of `forum` starts
+  (2026-12-28), and that agent's persona gains one line: a fact check beats the claim
+  it corrects. Nothing the six are given when they trade changed. Tried on copies of
+  the database with the real model: it found the one loose claim already known in the
+  test discussion, and in a second run all three false claims planted there, without
+  touching two true ones. A fact check costs about 14,000 tokens, a weekly review
+  about 4,000.

@@ -1212,7 +1212,7 @@
     var f = state.forum, writers = payload.writers, talk = payload.discussion;
     $('forum-sub').textContent = 'What every bot did and why, in New York time.' + (talk.enabled
       ? ' The AI agents discuss it after the close' + (talk.last ? ' (last on ' + A.day(talk.last.day) + ')' : '') +
-        '. Only the Forum trader reads this before trading.' : '');
+        (talk.quant ? ', and the Quant checks their facts' : '') + '. Only the Forum trader reads this before trading.' : '');
     var names = {}, tickers = {};
     payload.threads.forEach(function (t) {
       [t].concat(t.replies).forEach(function (p) { names[p.by] = 1; if (p.ticker) { tickers[p.ticker] = 1; } });

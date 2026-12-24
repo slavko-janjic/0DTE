@@ -232,4 +232,4 @@ def test_accounts_are_quoted_from_the_first_paper_day(path):
             row = {"agent": "momentum", "date": d, "at": d, "equity": equity, "cash": equity, "stale_marks": 0, "spy": 700}
             conn.execute(f"INSERT INTO agent_close ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", [row[c] for c in cols])
     cfg = {**CONFIG, "llm_agents": [{"name": "momentum", "label": "Momentum swing", "paper_from": "2026-12-09"}]}
-    assert "+10.0% on paper" in forum._books(path, cfg)[0]
+    assert "+10.0% on paper" in forum.books(path, cfg)[0]
