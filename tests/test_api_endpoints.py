@@ -176,6 +176,15 @@ def test_lab_era_is_validated(client):
     assert client.get("/api/lab?era=yesterday").status_code == 404
 
 
+def test_home_endpoint(client, monkeypatch):
+    nothing = lambda since: {"spy_pct": None, "vwce_pct": None}          # noqa: E731
+    monkeypatch.setattr("webapi.benchmarks.benchmarks", nothing)
+    monkeypatch.setattr("webapi.llm_agents.benchmarks", nothing)
+    page = client.get("/api/home").json()
+    assert page["open"] == []
+    assert {"Control", "Rule bot", "AI agent"} == {bot["kind"] for bot in page["bots"]}
+
+
 def test_market_page_endpoint(client):
     body = client.get("/api/market").json()
     assert set(body) >= {"cards", "feeds", "crowd", "usage_24h", "schedule"}

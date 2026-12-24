@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 
 from config import check_database_location, database_path, load_settings, poll_interval_seconds
 from storage import db as storage
-from webapi import live, llm_agents, market, payloads, push
+from webapi import home, live, llm_agents, market, payloads, push
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +109,12 @@ def _optional_ticker(ticker: str | None) -> str | None:
 def get_overview() -> dict:
     """Header data: sentiment strip, wallet, worker health, autopilot, clock."""
     return payloads.overview(db_path, config)
+
+
+@app.get("/api/home")
+def get_home() -> dict:
+    """The Home page: the shown day, open trades in every book, all bots ranked."""
+    return home.home_payload(db_path, config)
 
 
 @app.get("/api/signal/{ticker}")
