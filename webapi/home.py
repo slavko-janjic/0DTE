@@ -9,7 +9,7 @@ from paper_trading.engine import calculate_pnl, daily_realized_pnl
 from storage import agent_ledger as ledger
 from storage import db as storage
 from storage import shares as share_book
-from webapi import llm_agents, payloads
+from webapi import llm_agents, payloads, trends
 from worker import _is_trading_day as is_trading_day, last_completed_session, session_bounds
 
 
@@ -62,8 +62,17 @@ def _rule_bots(db_path: str, config: dict, tz, day: date) -> list[dict]:
             "day_pnl": payloads._num(_closed_on(rows, tz, day)),
             "trades": bot["trades"], "win_rate_pct": bot["win_rate_pct"],
             "open": len(bot["open"]), "since": bot["since"], "paused": False,
+            "trend": trends.return_line(rows, bot["starting_balance"], bot["return_pct"], config, day),
         })
     return out
+
+
+def _closes_since(db_path: str, agent: str, since: str | None) -> list:
+    """Its recorded closes from the last one before `since`, the day its paper
+    fills began: the practice days before that are not part of its result."""
+    closes = ledger.closes(db_path, agent)
+    before = [row for row in closes if since and row["date"] < since]
+    return before[-1:] + closes[len(before):]
 
 
 def _ai_agents(db_path: str, config: dict, day: date, today: date) -> tuple[list[dict], list[dict]]:
@@ -81,6 +90,8 @@ def _ai_agents(db_path: str, config: dict, day: date, today: date) -> tuple[list
             "open": stats["open_positions"], "since": stats["since"],
             "paused": bool(book.get("paused")) or agent["mode"] == "off",
             "avatar": agent["avatar"], "mood": agent["mood"],
+            "trend": trends.equity_line(_closes_since(db_path, agent["name"], stats["since"]),
+                                        agent["starting_balance"], stats["return_pct"], day),
         })
         held += [{"owner": agent["label"], "page": "agents", "what": f"{p['instrument']} × {p['qty']:g}",
                   "value": p["value"], "pnl": p["unrealized"]} for p in book.get("positions", [])]
@@ -133,6 +144,7 @@ def home_payload(db_path: str, config: dict, now: datetime | None = None) -> dic
         "account": {
             "day_pnl": payloads._num(daily_realized_pnl(closed, tz_name=tz.key).get(day, 0.0)),
             "autopilot_day_pnl": payloads._num(daily_realized_pnl(auto, tz_name=tz.key).get(day, 0.0)),
+            "trend": trends.running_total(closed, config, now.date()),
         },
         "open": _open_trades(db_path, config) + held,
         "bots": bots,
