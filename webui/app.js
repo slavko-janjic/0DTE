@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var A = window.API;
+  var A = window.API, Charts = window.Charts;
   var POLL_MS = 12000;
   var ET = 'America/New_York';
   var SLOW_POLL_MS = 60000;   // the fallback cadence once the SSE stream is live
@@ -40,6 +40,23 @@
     el.innerHTML = message;
     $('toasts').appendChild(el);
     setTimeout(function () { el.remove(); }, 6000);
+  }
+
+  /* The app's own yes/no box: ask('Title', 'What happens', 'Button').then(yes) */
+  function ask(title, text, action) {
+    var box = $('ask');
+    $('ask-title').textContent = title;
+    $('ask-text').textContent = text;
+    $('ask-yes').textContent = action;
+    box.returnValue = '';                       // Escape leaves the last answer in place
+    box.showModal();
+    return new Promise(function (resolve) {
+      box.addEventListener('close', function done() {
+        if (box.open) { return; }               // a late event from the previous question
+        box.removeEventListener('close', done);
+        resolve(box.returnValue === 'yes');
+      });
+    });
   }
 
   function fail(target, error) {
@@ -208,7 +225,7 @@
     $('wallet-trades').innerHTML =
       stat(A.money(wallet.balance), 'Balance') +
       stat(A.signedMoney(wallet.realized_today), 'Today', A.tone(wallet.realized_today)) +
-      stat(A.signedMoney(wallet.realized_total), 'All time', A.tone(wallet.realized_total)) +
+      stat(A.signedMoney(wallet.realized_total), 'All time') +
       stat(A.money(wallet.open_exposure), 'In open trades');
   }
 
@@ -288,8 +305,6 @@
   /* ---- home ------------------------------------------------------------ */
 
   var MODE_TEXT = { off: 'Off', day: 'On for one day', continuous: 'On every day' };
-  var COIN = '<svg class="tface" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7.5v9M9.5 9.5h4a1.5 1.5 0 010 3h-3a1.5 1.5 0 000 3h4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
-  var ROBOT = '<svg class="tface" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="8" width="16" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 8V4M9 13.5h.01M15 13.5h.01" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>';
 
   /* "NKE 2026-12-18 34C × 1" -> "NKE 34 call, Dec 18 × 1" */
   function plainInstrument(text) {
@@ -308,11 +323,34 @@
     $('home-balance').textContent = A.money(wallet.balance);
     $('home-account').innerHTML =
       stat(A.signedMoney(home.account.day_pnl), A.escapeHtml(home.day.label), A.tone(home.account.day_pnl)) +
-      stat(A.signedMoney(wallet.realized_total), 'All time', A.tone(wallet.realized_total)) +
+      stat(A.signedMoney(wallet.realized_total), 'All time') +
       stat(A.money(wallet.open_exposure), 'In open trades');
+    renderAccountChart(home.account.trend || []);
     $('home-autopilot').innerHTML = '<span><b>Autopilot</b> · ' + (MODE_TEXT[pilot.mode] || pilot.mode) +
-      ' · <span class="num ' + A.tone(home.account.autopilot_day_pnl) + '">' + A.signedMoney(home.account.autopilot_day_pnl) +
+      ' · <span class="num">' + A.signedMoney(home.account.autopilot_day_pnl) +
       '</span> ' + (home.day.is_today ? 'today' : 'on ' + A.escapeHtml(home.day.label)) + '</span><span aria-hidden="true">›</span>';
+  }
+
+  /* Profit and loss from closed trades, not the balance itself: the balance can
+     be set by hand, and its past values aren't kept. */
+  function renderAccountChart(trend) {
+    $('home-chart-note').hidden = trend.length < 2;
+    if (trend.length < 2) { Charts.clear($('home-chart'), ''); return; }
+    var values = trend.map(function (p) { return p[1]; });
+    var lo = Math.min.apply(null, values), hi = Math.max.apply(null, values), pad = (hi - lo) * 0.06 || 1;
+    $('home-chart-note').textContent = 'Profit and loss from closed trades since ' + A.day(trend[0][0]);
+    Charts.render($('home-chart'), {
+      label: 'Profit and loss from closed trades since ' + A.day(trend[0][0]) + ', now ' + A.signedMoney(values[values.length - 1]) +
+        ', between ' + A.signedMoney(lo) + ' and ' + A.signedMoney(hi) + '. Use the arrow keys to read each day.',
+      count: trend.length,
+      xText: function (i) { return A.day(trend[i][0]); },
+      tip: function (i) {
+        var change = i ? trend[i][1] - trend[i - 1][1] : 0;
+        return [A.signedMoney(trend[i][1]), A.day(trend[i][0]) + (change ? ' · ' + A.signedMoney(change) + ' that day' : ' · no closed trades')];
+      },
+      panels: [{ height: 104, values: values, color: 'var(--accent)', lo: lo - pad, hi: hi + pad, base: 0, tickCount: 3,
+        format: function (v, d) { return A.signedMoney(v, d); } }]
+    });
   }
 
   function renderHomeOpen(rows) {
@@ -331,27 +369,40 @@
     var home = state.home, key = state.homeSort;
     qa('#home-sort button').forEach(function (b) { b.classList.toggle('on', b.dataset.sort === key); });
     $('home-sort-day').textContent = home.day.label;
-    var rows = home.bots.slice().sort(function (a, b) {
+    var idle = home.bots.filter(function (bot) { return !bot.trades && !bot.open; });
+    var rows = home.bots.filter(function (bot) { return idle.indexOf(bot) < 0; }).sort(function (a, b) {
       return (A.isNum(b[key]) ? b[key] : -Infinity) - (A.isNum(a[key]) ? a[key] : -Infinity) || 0;
     });
-    function cell(value, text, label, cls) {
-      return '<td class="num ' + (cls || '') + ' ' + A.tone(value) + '" data-l="' + label + '">' + text + '</td>';
-    }
     var day = A.escapeHtml(home.day.label);
-    $('home-bots').innerHTML = '<table class="stack bots"><thead><tr><th>Bot</th><th class="num">Return</th><th class="num">vs SPY</th>' +
-      '<th class="num">' + day + '</th><th class="num">Balance</th><th class="num">Trades</th><th class="num">Win rate</th></tr></thead><tbody>' +
+    // only the figure the list is ranked by is large and coloured
+    function result(field, text, label) {
+      return field === key ? { text: text, cls: 'key ' + A.tone(this[field]), label: label } : { text: text, cls: '', label: label };
+    }
+    function cell(c, extra) {
+      return '<td class="num ' + c.cls + '" data-l="' + c.label + '">' + c.text + (extra || '') + '</td>';
+    }
+    function nameCell(bot) {
+      return '<td class="main"><a class="botlink" href="#' + bot.page + '" data-go="' + bot.page + '"' +
+        (bot.page === 'agents' ? ' data-pick="' + A.escapeHtml(bot.name) + '"' : '') + '>' + botIcon(bot) + '<span><b>' + A.escapeHtml(bot.label) +
+        '</b><span class="sub">' + bot.kind + (bot.open ? ' · ' + bot.open + ' open' : '') + (bot.paused ? ' · paused' : '') + '</span></span></a></td>';
+    }
+    $('home-bots').innerHTML = '<table class="stack bots"><thead><tr><th>Bot</th><th class="p-hide trendcol">Trend</th><th class="num">Return</th>' +
+      '<th class="num">vs SPY</th><th class="num">' + day + '</th><th class="num">Balance</th><th class="num">Trades</th><th class="num">Win rate</th></tr></thead><tbody>' +
       rows.map(function (bot) {
-        var icon = bot.avatar ? agentFace(bot.avatar, bot.mood, 'tface') : (bot.kind === 'Control' ? COIN : ROBOT);
-        return '<tr' + (bot.kind === 'Control' ? ' class="control"' : '') + '><td class="main"><a class="botlink" href="#' + bot.page + '" data-go="' + bot.page + '"' +
-            (bot.page === 'agents' ? ' data-pick="' + A.escapeHtml(bot.name) + '"' : '') + '>' + icon + '<span><b>' + A.escapeHtml(bot.label) + '</b><span class="sub">' +
-            bot.kind + (bot.open ? ' · ' + bot.open + ' open' : '') + (bot.paused ? ' · paused' : '') + '</span></span></a></td>' +
-          cell(bot.return_pct, A.signedPct(bot.return_pct, 1), 'Return', 'key') +
-          cell(bot.vs_spy_pts, points(bot.vs_spy_pts), 'vs SPY') +
-          cell(bot.day_pnl, A.signedMoney(bot.day_pnl), day) +
-          cell(null, A.money(bot.equity), 'Balance') +
-          cell(null, bot.trades, 'Trades', 'p-hide') +
-          cell(null, A.pct(bot.win_rate_pct), 'Win rate', 'p-hide') + '</tr>';
-      }).join('') + '</tbody></table>';
+        var trend = Charts.spark(bot.trend), small = '<span class="p-only sparkline">' + trend + '</span>';
+        var cells = [result.call(bot, 'return_pct', A.signedPct(bot.return_pct, 1), 'Return'),
+          result.call(bot, 'vs_spy_pts', points(bot.vs_spy_pts), 'vs SPY'),
+          result.call(bot, 'day_pnl', A.signedMoney(bot.day_pnl), day)];
+        return '<tr' + (bot.kind === 'Control' ? ' class="control"' : '') + '>' + nameCell(bot) + '<td class="p-hide trendcol">' + trend + '</td>' +
+          cells.map(function (c) { return cell(c, c.cls ? small : ''); }).join('') +
+          cell({ text: A.money(bot.equity), cls: '', label: 'Balance' }) +
+          cell({ text: bot.trades, cls: 'p-hide', label: 'Trades' }) +
+          cell({ text: A.pct(bot.win_rate_pct), cls: 'p-hide', label: 'Win rate' }) + '</tr>';
+      }).join('') +
+      (idle.length ? '<tr class="group"><th colspan="8" scope="rowgroup">No trades yet</th></tr>' + idle.map(function (bot) {
+        return '<tr class="idle">' + nameCell(bot) + '<td class="p-hide trendcol"></td><td class="p-hide" colspan="3"></td><td class="num key plain">' + A.money(bot.equity) +
+          '</td><td class="p-hide" colspan="2"></td></tr>';
+      }).join('') : '') + '</tbody></table>';
   }
 
   function points(value) {
@@ -439,7 +490,7 @@
           A.escapeHtml(signal.gamma.blurb) + '.</p>' : '');
 
       $('subscores').innerHTML = signal.subscores.map(function (score) {
-        return '<div class="ss"><div class="ss-h"><b>' + A.escapeHtml(score.name) + '</b><span class="num ' + A.tone(score.value) + '">' +
+        return '<div class="ss"><div class="ss-h"><b>' + A.escapeHtml(score.name) + '</b><span class="num">' +
           A.signedNum(score.value) + '</span></div><div class="meter"><i class="' + score.tone +
           '" style="width:' + (score.meter_pct || 50).toFixed(0) + '%"></i></div><p class="sub">' +
           A.escapeHtml(score.description) + ' Counts for ' + A.pct(score.weight_pct) + '.</p></div>';
@@ -496,81 +547,56 @@
 
   /* composite accuracy only counts calls since its current definition */
   function sinceText(data) {
-    return data.composite_since ? ' since ' + A.escapeHtml(data.composite_since) : '';
+    return data.composite_since ? ' since ' + A.escapeHtml(A.day(data.composite_since)) : '';
   }
 
   function buildChart(data) {
     var points = data.points || [];
     if (!points.length) {
-      $('chart').innerHTML = '<div class="empty">' + A.escapeHtml(data.message || 'No data in this range yet.') + '</div>';
+      Charts.clear($('chart'), '<div class="empty">' + A.escapeHtml(data.message || 'No data in this range yet.') + '</div>');
       $('chart-legend').innerHTML = '';
       return;
     }
-    var W = 720, H = 220, BASE = 150, TOP = 20, BOTTOM = 140;
-    var prices = points.map(function (p) { return p.price; }).filter(A.isNum);
-    var lo = Math.min.apply(null, prices), hi = Math.max.apply(null, prices);
+    var prices = points.map(function (p) { return p.price; }), known = prices.filter(A.isNum);
+    var lo = Math.min.apply(null, known), hi = Math.max.apply(null, known);
     if (hi === lo) { hi = lo + 0.5; lo = lo - 0.5; }
-
-    // Levels share the price scale but never widen it: a level outside the
-    // traded range would flatten the price line, which is exactly what the
-    // server-side visible_levels filter exists to prevent.
-    var levels = (data.levels || []).filter(function (level) {
-      return A.isNum(level.value) && level.value >= lo && level.value <= hi;
+    // Levels never widen the price scale: one outside the traded range would
+    // flatten the price line (the server's visible_levels filter agrees).
+    var levels = (data.levels || []).filter(function (level) { return A.isNum(level.value) && level.value >= lo && level.value <= hi; });
+    var scores = points.map(function (p) { return A.isNum(p.score) ? Math.max(-1, Math.min(1, p.score)) : null; });
+    // the reading's scale fits its size, or a quiet day is a flat line in an empty box
+    var low = Math.min.apply(null, scores.concat(0)) * 1.08, high = Math.max.apply(null, scores.concat(0)) * 1.08;
+    if (high - low < 0.25) { if (-low > high) { low = high - 0.25; } else { high = low + 0.25; } }
+    var pad = (hi - lo) * 0.05, last = points[points.length - 1];
+    var events = (data.events || []).map(function (event) {
+      var index = points.findIndex(function (p) { return p.iso >= event.iso; });
+      return { i: index < 0 ? points.length - 1 : index, color: event.kind === 'Entry' ? 'var(--up)' : 'var(--down)', label: event.label };
     });
-
-    function x(i) { return points.length === 1 ? W : (i / (points.length - 1)) * W; }
-    function yPrice(v) { return BOTTOM - ((v - lo) / (hi - lo)) * (BOTTOM - TOP); }
-    function yScore(v) { return BASE - Math.max(-1, Math.min(1, v || 0)) * 62; }
-
-    var priceLine = points.map(function (p, i) { return x(i).toFixed(1) + ',' + yPrice(p.price).toFixed(1); }).join(' ');
-    var scorePts = points.map(function (p, i) { return x(i).toFixed(1) + ',' + yScore(p.score).toFixed(1); });
-    var area = '0,' + BASE + ' ' + scorePts.join(' ') + ' ' + W + ',' + BASE;
-    var last = points[points.length - 1];
-
-    var timeAt = function (iso) {
-      var index = points.findIndex(function (p) { return p.iso >= iso; });
-      return x(index < 0 ? points.length - 1 : index);
-    };
-
-    var levelLines = levels.map(function (level) {
-      var y = yPrice(level.value).toFixed(1);
-      return '<line x1="0" y1="' + y + '" x2="' + W + '" y2="' + y + '" stroke="var(--faint)" ' +
-        'stroke-width="1" stroke-dasharray="6 3" opacity=".55"><title>' +
-        A.escapeHtml(level.label + ' ' + A.num(level.value)) + '</title></line>';
-    }).join('');
-
-    var eventLines = (data.events || []).map(function (event) {
-      var ex = timeAt(event.iso).toFixed(1);
-      var color = event.kind === 'Entry' ? 'var(--up)' : 'var(--down)';
-      return '<line x1="' + ex + '" y1="' + TOP + '" x2="' + ex + '" y2="' + (BASE + 62) +
-        '" stroke="' + color + '" stroke-width="1.5" opacity=".7"><title>' +
-        A.escapeHtml(event.label) + '</title></line>';
-    }).join('');
-
-    $('chart').innerHTML =
-      '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" ' +
-        'aria-label="Price and composite score over the selected range">' +
-        '<line x1="0" y1="' + BASE + '" x2="' + W + '" y2="' + BASE + '" stroke="var(--border)"/>' +
-        levelLines +
-        '<polygon fill="var(--accent-soft)" stroke="none" points="' + area + '"/>' +
-        '<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="' + scorePts.join(' ') + '"/>' +
-        '<polyline fill="none" stroke="var(--price)" stroke-width="1.5" points="' + priceLine + '"/>' +
-        eventLines +
-        '<circle cx="' + x(points.length - 1).toFixed(1) + '" cy="' + yPrice(last.price).toFixed(1) +
-          '" r="3.5" fill="var(--price)"/>' +
-        '<circle cx="' + x(points.length - 1).toFixed(1) + '" cy="' + yScore(last.score).toFixed(1) +
-          '" r="3.5" fill="var(--accent)"/>' +
-      '</svg>';
+    Charts.render($('chart'), {
+      label: 'Share price, $' + A.num(lo) + ' to $' + A.num(hi) + ', and the market reading below it, from ' + A.day(points[0].t) + ' to ' + A.day(last.t) +
+        ' New York time. Use the arrow keys to read each point.',
+      count: points.length,
+      events: events,
+      xText: function (i) { return A.day(points[i].t); },
+      tip: function (i) {
+        var p = points[i];
+        return ['$' + A.num(p.price), A.day(p.t) + ' · reading ' + A.signedNum(p.score) + ', ' + p.direction + ' ' + A.pct(p.confidence)];
+      },
+      panels: [
+        { name: 'Share price', height: 170, values: prices, color: 'var(--line-price)', lo: lo - pad, hi: hi + pad, levels: levels, tickCount: 5,
+          format: function (v, d) { return '$' + A.num(v, d && 2); } },
+        { name: 'Reading: above zero is bullish', height: 74, values: scores, color: 'var(--accent)', lo: low, hi: high, base: 0, tickCount: 2,
+          format: function (v, d) { return v === 0 ? '0' : A.signedNum(v, d); } }
+      ]
+    });
 
     var accuracy = A.isNum(data.accuracy_pct)
       ? 'Right ' + A.pct(data.accuracy_pct) + ' of the time, ' + data.horizon_minutes + ' min later (' +
         data.graded_count.toLocaleString('en-US') + ' checks' + sinceText(data) + ')'
       : 'Readings are checked ' + data.horizon_minutes + ' min later. None checked yet';
     $('chart-legend').innerHTML =
-      '<span><i style="background:var(--price)"></i>Price</span>' +
-      '<span><i style="background:var(--accent)"></i>Reading (above the line is bullish)</span>' +
-      '<span>Price range $' + A.num(lo) + ' – $' + A.num(hi) + '</span>' +
-      '<span>' + A.escapeHtml(points[0].t + ' – ' + last.t + ' ET') + '</span>' +
+      (events.length ? '<span><i style="background:var(--up)"></i>Trade opened</span><span><i style="background:var(--down)"></i>Trade closed</span>' : '') +
+      '<span>New York time</span>' +
       '<span>' + A.escapeHtml(accuracy) + '</span>';
 
     var daily = data.daily || [];
@@ -580,27 +606,13 @@
         '<table><thead><tr><th>Date</th><th class="num">Graded</th><th class="num">Correct</th>' +
         '<th class="num">Accuracy</th></tr></thead><tbody>' +
         daily.map(function (day) {
-          return '<tr><td class="num">' + A.escapeHtml(day.date) + '</td>' +
+          return '<tr><td class="num">' + A.escapeHtml(A.day(day.date)) + '</td>' +
             '<td class="num">' + day.total + '</td>' +
             '<td class="num">' + day.hits + '</td>' +
             '<td class="num">' + A.pct(day.accuracy_pct) + '</td></tr>';
         }).join('') + '</tbody></table>';
     }
 
-    // hover readout: nearest point by x
-    var wrap = $('chart-wrap'), tip = $('chart-tip');
-    wrap.onpointermove = wrap.onpointerdown = function (event) {
-      var rect = wrap.getBoundingClientRect();
-      var ratio = (event.clientX - rect.left) / rect.width;
-      var index = Math.max(0, Math.min(points.length - 1, Math.round(ratio * (points.length - 1))));
-      var point = points[index];
-      tip.hidden = false;
-      tip.style.left = Math.max(110, Math.min(rect.width - 110, ratio * rect.width)).toFixed(0) + 'px';
-      tip.style.top = '30px';
-      tip.innerHTML = point.t + ' · $' + A.num(point.price) + ' · reading ' + A.signedNum(point.score) +
-        ' · ' + A.escapeHtml(point.direction) + ' ' + A.pct(point.confidence);
-    };
-    wrap.onpointerleave = function () { tip.hidden = true; };
   }
 
   function loadHistory() {
@@ -678,14 +690,6 @@
   }
 
   /* "12-22" / "2025-12-22" -> "Dec 22" / "Dec 22, 2025" */
-  function shortDate(text) {
-    var parts = String(text || '').split('-');
-    if (parts.length < 2) { return text || '—'; }
-    var year = parts.length === 3 ? parts.shift() : null;
-    return new Date(2000, Number(parts[0]) - 1, Number(parts[1])).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) +
-      (year ? ', ' + year : '');
-  }
-
   function renderPositions(payload) {
     state.exitOptions = payload.exit_pct_options || state.exitOptions;
     (payload.auto_closed || []).forEach(function (closed) {
@@ -722,7 +726,7 @@
         if (row.suggested_exit_reason) { extras.push('suggested exit: ' + row.suggested_exit_reason.replace(/_/g, ' ')); }
         return '<tr data-id="' + row.id + '">' +
           '<td class="main"><b>' + A.escapeHtml(row.ticker) + ' ' + A.num(row.strike, 0) + ' ' + A.escapeHtml(row.option_type) + '</b> × ' + row.contracts +
-            ' ' + sourceTag(row.opened_by) + '<div class="sub">' + A.escapeHtml(['expires ' + row.expiration].concat(extras).join(' · ')) + '</div></td>' +
+            ' ' + sourceTag(row.opened_by) + '<div class="sub">' + A.escapeHtml(['expires ' + A.day(row.expiration)].concat(extras).join(' · ')) + '</div></td>' +
           '<td class="num key ' + A.tone(row.pnl) + '">' + A.signedMoney(row.pnl) +
             (A.isNum(row.pnl_pct) ? '<div class="sub">' + A.signedPct(row.pnl_pct) + '</div>' : '') + '</td>' +
           '<td class="num" data-l="Paid">' + A.num(row.entry_price) + '</td>' +
@@ -767,7 +771,7 @@
         capped('history', rows).map(function (row) {
           return '<tr><td class="main"><b>' + A.escapeHtml(row.ticker + ' ' + A.num(row.strike, 0) + ' ' + row.option_type) + '</b> × ' + row.contracts + '</td>' +
             '<td class="num key ' + A.tone(row.pnl) + '">' + A.signedMoney(row.pnl) + '</td>' +
-            '<td class="nowrap" data-l="Closed">' + A.escapeHtml(shortDate(row.date)) + '</td>' +
+            '<td class="nowrap" data-l="Closed">' + A.escapeHtml(A.day(row.date)) + '</td>' +
             '<td data-l="Why">' + A.escapeHtml(row.exit_reason.charAt(0).toUpperCase() + row.exit_reason.slice(1)) + '</td>' +
             '<td data-l="Opened by">' + sourceTag(row.opened_by) + '</td>' +
             '<td class="num p-hide">' + A.signedNum(row.score) + '</td></tr>';
@@ -810,7 +814,7 @@
   function renderLabEra(payload) {
     var pills = $('lab-era');
     if (!payload.cutover) { pills.hidden = true; $('lab-era-note').textContent = ''; return; }
-    var since = new Date(payload.cutover + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    var since = A.day(payload.cutover);
     pills.hidden = false;
     pills.innerHTML =
       '<button data-era="honest" class="' + (payload.era === 'honest' ? 'on' : '') + '">Since ' +
@@ -829,7 +833,7 @@
     if (!A.isNum(v.mean_pct)) {
       return '<td class="num" data-l="vs coin flip">' + (v.days ? v.days + ' of 5 days' : '—') + '</td>';
     }
-    return '<td class="num ' + A.tone(v.mean_pct) + '" data-l="vs coin flip">' +
+    return '<td class="num" data-l="vs coin flip">' +
       A.signedPct(v.mean_pct, 1) + '</td>';
   }
 
@@ -857,7 +861,7 @@
       '<th class="num">Win rate</th><th class="num">vs coin flip</th><th class="num">Certainty</th>' +
       '<th class="num">Trades needed</th><th>Verdict</th></tr></thead><tbody>' +
       rows.map(function (row) {
-        return '<tr><td class="main"><b>' + A.escapeHtml(row.label || row.name) + '</b><div class="sub num">' + A.escapeHtml(row.name) +
+        return '<tr><td class="main"><b>' + A.escapeHtml(row.label || row.name) + '</b><div class="sub">' + A.escapeHtml(row.name) +
             (row.open ? ' · ' + row.open + ' open' : '') + '</div></td>' +
           '<td class="num key ' + A.tone(row.total_pnl) + '">' + A.signedMoney(row.total_pnl) + '</td>' +
           '<td class="num" data-l="Trades">' + row.trades + '</td>' +
@@ -894,50 +898,20 @@
   function buildCostChart(payload) {
     var curve = (payload.curve || []).filter(function (point) { return A.isNum(point.median_pct); });
     if (!curve.length) {
-      $('cost-chart').innerHTML = '<div class="empty">' + A.escapeHtml(payload.message || 'No quotes yet.') + '</div>';
+      Charts.clear($('cost-chart'), '<div class="empty">' + A.escapeHtml(payload.message || 'No quotes yet.') + '</div>');
       return;
     }
-    var W = 720, H = 240, L = 40, R = 710, T = 30, B = 200;
-    var max = Math.max.apply(null, curve.map(function (point) { return point.median_pct; }));
-    var top = Math.max(3, Math.ceil(max / 3) * 3);
-    function x(i) { return curve.length === 1 ? (L + R) / 2 : L + (i / (curve.length - 1)) * (R - L); }
-    function y(v) { return B - (v / top) * (B - T); }
-
-    var line = curve.map(function (point, i) { return x(i).toFixed(1) + ',' + y(point.median_pct).toFixed(1); });
-    var cheapest = curve.reduce(function (best, point, i) {
-      return point.median_pct < curve[best].median_pct ? i : best;
-    }, 0);
-
-    var gridValues = [0, top / 3, (2 * top) / 3, top];
-    var grid = gridValues.map(function (value) {
-      return '<line x1="' + L + '" y1="' + y(value).toFixed(1) + '" x2="' + R + '" y2="' + y(value).toFixed(1) +
-        '" opacity="' + (value === 0 ? 1 : 0.5) + '"/>';
-    }).join('');
-    var yLabels = gridValues.map(function (value) {
-      return '<text x="' + (L - 6) + '" y="' + (y(value) + 3).toFixed(1) + '" text-anchor="end">' +
-        value.toFixed(0) + '%</text>';
-    }).join('');
-    var ticks = [0, Math.floor(curve.length / 3), Math.floor((2 * curve.length) / 3), curve.length - 1];
-    var xLabels = ticks.filter(function (i, pos, all) { return all.indexOf(i) === pos; }).map(function (i) {
-      var anchor = i === 0 ? 'start' : (i === curve.length - 1 ? 'end' : 'middle');
-      return '<text x="' + x(i).toFixed(1) + '" y="216" text-anchor="' + anchor + '">' +
-        A.escapeHtml(curve[i].clock) + '</text>';
-    }).join('');
-
-    $('cost-chart').innerHTML =
-      '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" ' +
-        'aria-label="Median round-trip spread cost by time of day">' +
-        '<g stroke="var(--border)" stroke-width="1">' + grid +
-          '<line x1="' + L + '" y1="' + T + '" x2="' + L + '" y2="' + B + '"/></g>' +
-        '<g font-family="var(--mono)" font-size="10" fill="var(--faint)">' + yLabels + xLabels + '</g>' +
-        '<polygon fill="var(--accent-soft)" points="' + L + ',' + B + ' ' + line.join(' ') + ' ' + R + ',' + B + '"/>' +
-        '<polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="' + line.join(' ') + '"/>' +
-        '<circle cx="' + x(cheapest).toFixed(1) + '" cy="' + y(curve[cheapest].median_pct).toFixed(1) +
-          '" r="4" fill="var(--accent)"/>' +
-        '<text x="' + x(cheapest).toFixed(1) + '" y="' + (y(curve[cheapest].median_pct) + 20).toFixed(1) +
-          '" text-anchor="middle" font-family="var(--mono)" font-size="10.5" fill="var(--up)" ' +
-          'font-weight="600">cheapest ~' + A.escapeHtml(curve[cheapest].clock) + '</text>' +
-      '</svg>';
+    var values = curve.map(function (point) { return point.median_pct; });
+    var cheapest = values.indexOf(Math.min.apply(null, values));
+    Charts.render($('cost-chart'), {
+      label: 'Cost to buy and sell by time of day, lowest ' + A.pct(values[cheapest], 1) + ' at ' + curve[cheapest].clock +
+        '. Use the arrow keys to read each time.',
+      count: curve.length,
+      xText: function (i) { return curve[i].clock; },
+      tip: function (i) { return [A.pct(values[i], 1), curve[i].clock + ' New York time' + (i === cheapest ? ' · cheapest' : '')]; },
+      panels: [{ height: 190, values: values, color: 'var(--accent)', lo: 0, hi: Math.max(3, Math.max.apply(null, values) * 1.06), base: 0, tickCount: 4,
+        format: function (v) { return v + '%'; } }]
+    });
 
     $('cost-cheapest').textContent = payload.cheapest.length
       ? 'Cheapest times after the open: ' + payload.cheapest.map(function (window) {
@@ -946,7 +920,7 @@
       : '';
     $('cost-stats').innerHTML =
       '<div class="stat"><div class="n">' + A.pct(payload.at_open, 1) + '</div><div class="l">At the open</div></div>' +
-      '<div class="stat"><div class="n up">' + A.pct(payload.lowest_pct, 1) + '</div><div class="l">' +
+      '<div class="stat"><div class="n">' + A.pct(payload.lowest_pct, 1) + '</div><div class="l">' +
         A.escapeHtml(payload.lowest_clock ? 'Cheapest ' + payload.lowest_clock : 'Cheapest') + '</div></div>';
   }
 
@@ -961,8 +935,8 @@
           return '<tr><td class="tkcell">' + A.escapeHtml(row.ticker) + '</td>' +
             '<td class="num">' + A.pct(row.now_pct, 1) + '</td>' +
             '<td class="num">' + A.pct(row.median_pct, 1) + '</td>' +
-            '<td class="num up">' + A.pct(row.best_pct, 1) + '</td>' +
-            '<td class="num down">' + A.pct(row.worst_pct, 1) + '</td>' +
+            '<td class="num">' + A.pct(row.best_pct, 1) + '</td>' +
+            '<td class="num">' + A.pct(row.worst_pct, 1) + '</td>' +
             '<td class="num p-hide">' + row.samples.toLocaleString('en-US') + '</td></tr>';
         }).join('') + '</tbody></table>';
     }).catch(function (error) { fail($('cost-chart'), error); });
@@ -975,7 +949,8 @@
   function miniMarkdown(text) {
     var html = [], list = false;
     String(text || '').split(/\r?\n/).forEach(function (line) {
-      var safe = A.escapeHtml(line.trim()).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      // the cards are written with ISO dates; show them like every other date
+      var safe = A.escapeHtml(line.trim().replace(/\b\d{4}-\d\d-\d\d\b/g, function (d) { return A.day(d); })).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
       var bullet = /^[-*] /.test(line.trim());
       if (bullet && !list) { html.push('<ul>'); list = true; }
       if (!bullet && list) { html.push('</ul>'); list = false; }
@@ -1017,12 +992,11 @@
         ? '<table><thead><tr><th class="num">#</th><th>Ticker</th><th class="num">Mentions</th>' +
           '<th class="num">Day before</th><th class="num">Change</th><th class="num p-hide">Rank day before</th></tr></thead><tbody>' +
           payload.crowd.map(function (r) {
-            var ch = r.change_pct == null ? '—' : (r.change_pct > 0 ? '+' : '') + r.change_pct + '%';
-            var cls = r.change_pct == null ? '' : (r.change_pct >= 0 ? 'up' : 'down');
+            var ch = r.change_pct == null ? '—' : A.signedPct(r.change_pct, 0);
             return '<tr><td class="num">' + r.rank + '</td><td class="tkcell">' + A.escapeHtml(r.ticker) +
               '<div class="sub">' + A.escapeHtml(r.name || '') + '</div></td>' +
               '<td class="num">' + r.mentions + '</td><td class="num">' + (r.mentions_24h_ago == null ? '—' : r.mentions_24h_ago) + '</td>' +
-              '<td class="num ' + cls + '">' + ch + '</td><td class="num p-hide">' + (r.rank_24h_ago == null ? '—' : r.rank_24h_ago) + '</td></tr>';
+              '<td class="num">' + ch + '</td><td class="num p-hide">' + (r.rank_24h_ago == null ? '—' : r.rank_24h_ago) + '</td></tr>';
           }).join('') + '</tbody></table>'
         : '<div class="empty" style="padding:0 17px 14px">No Reddit snapshot yet.</div>';
     }).catch(function (error) { fail($('mkt-cards'), error); });
@@ -1039,61 +1013,39 @@
     if (!iso) { return '—'; }
     var d = new Date(iso);
     // New York time, like every other clock in the app
-    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: ET }) + ' ' +
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: ET }) + ', ' +
       d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: ET });
   }
 
-  /* An agent's face: an original drawing from its avatar settings (colour,
-     eyes, accessory) and its mood (happy / sad / neutral / asleep). */
+  /* An agent's face, drawn like the menu's line icons: one tint per agent, its
+     eyes (and glasses or a raised brow) from the config, its mouth from the day's
+     result. The coin flip and the rule bots get a plain grey tile of the same size. */
+  var EYES = {
+    dot: '<path d="M18 22h.01M30 22h.01" stroke-width="5"/>',
+    tall: '<path d="M18 19.5v5M30 19.5v5"/>',
+    narrow: '<path d="M15.5 22h5M27.5 22h5"/>',
+    wide: '<circle cx="18" cy="22" r="3.2"/><circle cx="30" cy="22" r="3.2"/>',
+    glance: '<path d="M20 20.5h.01M32 20.5h.01" stroke-width="5"/>',
+    asleep: '<path d="M15 21.5q3 2.6 6 0M27 21.5q3 2.6 6 0"/>'
+  };
+  var MOUTH = { happy: 'M18 31.5q6 5 12 0', sad: 'M18.5 34q5.5-4.5 11 0', neutral: 'M19 32.5h10', asleep: 'M21.5 32.5h5' };
+  var EXTRA = {
+    glasses: '<circle cx="17.5" cy="22" r="5.6"/><circle cx="30.5" cy="22" r="5.6"/><path d="M23.1 21.5q.9-.7 1.8 0"/>',
+    brow: '<path d="M26.5 15.5q3.5-2.5 7-.5"/>'
+  };
+
   function agentFace(av, mood, cls) {
-    var ink = '#1f2430', c = av.color || '#06b6d4', p = [];
-    p.push('<rect x="12" y="14" width="76" height="76" rx="26" fill="' + c + '"/>');
-    p.push('<rect x="20" y="20" width="60" height="22" rx="11" fill="#fff" opacity=".16"/>');
-    var L = 37, R = 63, Y = 50;
-    if (mood === 'asleep') {
-      p.push('<path d="M' + (L - 7) + ' ' + Y + ' q7 5 14 0M' + (R - 7) + ' ' + Y + ' q7 5 14 0" stroke="' + ink + '" stroke-width="3" fill="none" stroke-linecap="round"/>');
-    } else if (av.eyes === 'sharp') {
-      // determined: round eyes under lids slanted toward the nose
-      p.push('<circle cx="' + L + '" cy="' + (Y + 1) + '" r="5.5" fill="' + ink + '"/><circle cx="' + R + '" cy="' + (Y + 1) + '" r="5.5" fill="' + ink + '"/>');
-      p.push('<path d="M' + (L - 9) + ' ' + (Y - 7) + ' L' + (L + 8) + ' ' + (Y - 2) + 'M' + (R + 9) + ' ' + (Y - 7) + ' L' + (R - 8) + ' ' + (Y - 2) + '" stroke="' + ink + '" stroke-width="4" stroke-linecap="round"/>');
-    } else if (av.eyes === 'squint') {
-      p.push('<path d="M' + (L - 7) + ' ' + Y + ' h14M' + (R - 7) + ' ' + (Y - 1) + ' h14" stroke="' + ink + '" stroke-width="4.5" stroke-linecap="round"/>');
-    } else {
-      p.push('<circle cx="' + L + '" cy="' + Y + '" r="6" fill="' + ink + '"/><circle cx="' + R + '" cy="' + Y + '" r="6" fill="' + ink + '"/>');
-      p.push('<circle cx="' + (L + 2) + '" cy="' + (Y - 2) + '" r="1.8" fill="#fff"/><circle cx="' + (R + 2) + '" cy="' + (Y - 2) + '" r="1.8" fill="#fff"/>');
-    }
-    if (mood === 'happy') {
-      p.push('<path d="M36 68 Q50 80 64 68" stroke="' + ink + '" stroke-width="4" fill="none" stroke-linecap="round"/>');
-      p.push('<circle cx="27" cy="64" r="5" fill="#ff6b8a" opacity=".35"/><circle cx="73" cy="64" r="5" fill="#ff6b8a" opacity=".35"/>');
-    } else if (mood === 'sad') {
-      p.push('<path d="M37 75 Q50 64 63 75" stroke="' + ink + '" stroke-width="4" fill="none" stroke-linecap="round"/>');
-    } else if (mood === 'asleep') {
-      p.push('<circle cx="50" cy="71" r="4" fill="none" stroke="' + ink + '" stroke-width="3"/>');
-      p.push('<text x="80" y="20" font-size="13" font-weight="700" fill="' + c + '">z</text><text x="88" y="11" font-size="9" font-weight="700" fill="' + c + '">z</text>');
-    } else {
-      p.push('<path d="M39 71 H61" stroke="' + ink + '" stroke-width="4" stroke-linecap="round"/>');
-    }
-    var acc = av.accessory;
-    if (acc === 'visor') {
-      p.push('<rect x="10" y="27" width="80" height="9" rx="4.5" fill="' + ink + '" opacity=".88"/>');
-      p.push('<path d="M2 40 h8M0 47 h10M4 54 h6" stroke="' + c + '" stroke-width="3" stroke-linecap="round" opacity=".7"/>');
-    } else if (acc === 'glasses') {
-      p.push('<g fill="none" stroke="' + ink + '" stroke-width="3"><circle cx="' + L + '" cy="' + Y + '" r="11"/><circle cx="' + R + '" cy="' + Y + '" r="11"/><path d="M48 49 h4M26 48 l-12 -3M74 48 l12 -3"/></g>');
-    } else if (acc === 'brow') {
-      p.push('<path d="M28 36 Q37 28 46 34M54 38 H72" stroke="' + ink + '" stroke-width="3.5" fill="none" stroke-linecap="round"/>');
-    } else if (acc === 'headset') {
-      p.push('<g fill="none" stroke="' + ink + '" stroke-width="4" stroke-linecap="round"><path d="M14 46 Q14 4 50 4 Q86 4 86 46"/><path d="M86 52 Q86 76 64 80"/></g>');
-      p.push('<rect x="6" y="40" width="10" height="16" rx="4" fill="' + ink + '"/><rect x="84" y="40" width="10" height="16" rx="4" fill="' + ink + '"/><circle cx="62" cy="80" r="3.5" fill="' + ink + '"/>');
-    } else if (acc === 'shades') {
-      // sunglasses over the eyes, a glint, and a backwards cap
-      p.push('<path d="M20 22 Q50 0 80 22 Z" fill="#facc15"/><rect x="70" y="15" width="24" height="7" rx="3.5" fill="#eab308"/>');
-      p.push('<g fill="' + ink + '"><path d="M24 43 h26 v6 q-1 9 -13 9 q-12 0 -13 -9z"/><path d="M50 43 h26 v6 q-1 9 -13 9 q-12 0 -13 -9z"/></g>');
-      p.push('<path d="M30 47 l6 -3" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".8"/>');
-    } else if (acc === 'goggles') {
-      p.push('<path d="M10 48 H90" stroke="' + ink + '" stroke-width="4"/>');
-      p.push('<g fill="#fff" fill-opacity=".25" stroke="' + ink + '" stroke-width="3.5"><rect x="' + (L - 12) + '" y="' + (Y - 10) + '" width="24" height="19" rx="8"/><rect x="' + (R - 12) + '" y="' + (Y - 10) + '" width="24" height="19" rx="8"/></g>');
-    }
-    return '<svg class="' + (cls || 'face') + '" viewBox="0 0 100 100" role="img" aria-label="agent face">' + p.join('') + '</svg>';
+    return '<svg class="' + (cls || 'face') + '" viewBox="0 0 48 48" aria-hidden="true" style="--c:' + A.escapeHtml(av.color) + '">' +
+      '<rect class="tile" width="48" height="48" rx="13"/><g class="lines">' + (EYES[mood === 'asleep' ? 'asleep' : av.eyes] || EYES.dot) +
+      (EXTRA[av.accessory] || '') + '<path d="' + (MOUTH[mood] || MOUTH.neutral) + '"/></g></svg>';
+  }
+
+  function botIcon(bot) {
+    if (bot.avatar) { return agentFace(bot.avatar, bot.mood, 'tface'); }
+    return '<svg class="tface" viewBox="0 0 48 48" aria-hidden="true"><rect class="tile" width="48" height="48" rx="13"/><g class="lines">' +
+      (bot.kind === 'Control'
+        ? '<circle cx="24" cy="24" r="10.5"/><path d="M24 18.5v11M27 20.8h-4.3a2 2 0 000 3.7h2.6a2 2 0 010 3.7H20.8"/>'
+        : '<rect x="13.5" y="19" width="21" height="14.5" rx="4"/><path d="M24 19v-5.5M20 26h.01M28 26h.01"/>') + '</g></svg>';
   }
 
   function orderLine(o) {
@@ -1109,15 +1061,14 @@
 
   function renderAgentCard(a, selected) {
     var s = a.stats, ret = s.return_pct || 0;
-    var modeBadge = a.mode === 'live' ? 'b-up' : (a.mode === 'off' ? 'b-mut' : 'b-acc');
+    // paper money is the norm, so only the exceptions get a label
+    var tag = a.mode === 'live' ? '' : '<span class="badge b-mut">' + (MODE_NAME[a.mode] || A.escapeHtml(a.mode)) + '</span>';
+    if (a.book && a.book.paused) { tag += '<span class="badge b-down">paused</span>'; }
+    var idle = !s.trades && !s.open_positions, vs = vsText(ret, s.spy_pct);
     return '<div class="acard' + (selected ? ' on' : '') + '" role="button" tabindex="0" aria-pressed="' + selected + '" data-agent="' + A.escapeHtml(a.name) + '">' +
-      agentFace(a.avatar, a.mood) + '<div class="nm">' + A.escapeHtml(a.label) + '</div>' +
-      '<div class="tags"><span class="badge ' + modeBadge + '">' + (MODE_NAME[a.mode] || A.escapeHtml(a.mode)) + '</span>' +
-      (a.book && a.book.paused ? '<span class="badge b-down">paused</span>' : '') + '</div>' +
-      '<div class="ret ' + (ret > 0 ? 'up' : (ret < 0 ? 'down' : '')) + '">' + A.signedPct(ret, 1) + '</div>' +
-      '<div class="sub">' + A.money(s.equity == null ? a.starting_balance : s.equity) +
-      '</div>' +
-      '<div class="sub vs">' + (vsText(ret, s.spy_pct) === null ? '' : vsText(ret, s.spy_pct) + ' vs SPY') + '</div>' +
+      '<div class="ahead">' + agentFace(a.avatar, a.mood) + '<div class="nm">' + A.escapeHtml(a.label) + tag + '</div></div>' +
+      '<div class="ret ' + (idle ? 'idle' : A.tone(ret)) + '">' + (idle ? 'No trades yet' : A.signedPct(ret, 1)) + '</div>' +
+      '<div class="sub">' + A.money(s.equity == null ? a.starting_balance : s.equity) + '</div><div class="sub">' + (vs === null || idle ? '' : vs + ' vs SPY') + '</div>' +
       '<div class="mini"><div>Trades<b>' + s.trades + '</b></div>' +
       '<div>Win rate<b>' + (s.win_rate_pct == null ? '—' : Math.round(s.win_rate_pct) + '%') + '</b></div>' +
       '<div>Open<b>' + s.open_positions + '</b></div></div></div>';
@@ -1252,7 +1203,7 @@
     });
     $('ap-mode-help').textContent = {
       off: 'It makes no trades. You can still trade by hand.',
-      day: 'It may trade' + (payload.armed_date ? ' on ' + shortDate(payload.armed_date) : ' for one day') + ', then turns itself off.',
+      day: 'It may trade' + (payload.armed_date ? ' on ' + A.day(payload.armed_date) : ' for one day') + ', then turns itself off.',
       continuous: 'It may trade any day its checks pass, between ' + payload.window.label.replace(' ET', ' New York time') + '.'
     }[payload.mode] || '';
     $('ap-window').textContent = payload.market.open
@@ -1356,12 +1307,12 @@
           (agent.about ? '<div class="sub about">' + A.escapeHtml(agent.about) + '</div>' : '') +
           (open.length ? '<div class="sub"><b>' + A.escapeHtml(open.join(' · ')) + '</b></div>' : '') + '</td>' +
         cell(agent.return_pct, function (v) { return A.signedPct(v, 1); }, true, 'Return', 'key') +
-        cell(A.isNum(agent.spy_pct) ? agent.return_pct - agent.spy_pct : null, points, true, 'vs SPY') +
-        cell(agent.today, A.signedMoney, true, 'Today') +
+        cell(A.isNum(agent.spy_pct) ? agent.return_pct - agent.spy_pct : null, points, false, 'vs SPY') +
+        cell(agent.today, A.signedMoney, false, 'Today') +
         cell(agent.equity, function (v) { return A.money(v); }, false, 'Balance') +
         cell(agent.trades, String, false, 'Trades') +
         cell(agent.win_rate_pct, A.pct, false, 'Win rate') +
-        cell(agent.avg_pnl, A.signedMoney, true, 'Per trade') + '</tr>';
+        cell(agent.avg_pnl, A.signedMoney, false, 'Per trade') + '</tr>';
     });
     box.innerHTML = '<table class="stack"><thead><tr><th>Bot</th><th class="num">Return</th><th class="num">vs SPY</th>' +
       '<th class="num">Today</th><th class="num">Balance</th><th class="num">Trades</th><th class="num">Win rate</th>' +
@@ -1580,9 +1531,8 @@
     }
 
     function askBalance(value) {
-      if (!window.confirm('Change the paper balance from ' + A.money(state.balance, 2) + ' to ' + A.money(value, 2) +
-          '? The app does not keep the old balance.')) { return; }
-      setBalance(value);
+      ask('Change the paper balance?', 'It goes from ' + A.money(state.balance, 2) + ' to ' + A.money(value, 2) +
+        '. The app does not keep the old balance.', 'Change balance').then(function (yes) { if (yes) { setBalance(value); } });
     }
 
     $('bal-set').addEventListener('click', function () {
@@ -1593,12 +1543,15 @@
       askBalance(state.startingBalance || 10000);
     });
     $('hist-clear').addEventListener('click', function () {
-      if (!window.confirm('Delete every closed trade record? Open positions and the balance are untouched.')) { return; }
-      A.post('/api/wallet/clear-history', {}).then(function (payload) {
-        toast('Trade history cleared.', 'good');
-        loadTradeHistory();
-        loadCalendar();
-      }).catch(function (error) { toast(A.escapeHtml(error.message), 'bad'); });
+      ask('Delete the trade history?', 'Every closed trade record is deleted for good. Open trades and the balance stay as they are.',
+        'Delete history').then(function (yes) {
+        if (!yes) { return; }
+        A.post('/api/wallet/clear-history', {}).then(function () {
+          toast('Trade history cleared.', 'good');
+          loadTradeHistory();
+          loadCalendar();
+        }).catch(function (error) { toast(A.escapeHtml(error.message), 'bad'); });
+      });
     });
   }
 
@@ -1623,8 +1576,8 @@
       button.classList.toggle('no', on && !payload.enabled);
     });
     $('cal-status').innerHTML =
-      'Last run: <b>' + A.escapeHtml(payload.last_run || 'never') + '</b> · learning rate ' +
-      A.pct(payload.learning_rate_pct) + '/day · graded ' + payload.graded_count +
+      'Last run: <b>' + A.escapeHtml(payload.last_run ? A.day(payload.last_run) : 'never') + '</b> · learning rate ' +
+      A.pct(payload.learning_rate_pct) + '/day · graded ' + payload.graded_count.toLocaleString('en-US') +
       ' calls at ' + payload.horizon_minutes + ' min' + sinceText(payload) +
       (A.isNum(payload.overall_accuracy_pct) ? ' (' + A.pct(payload.overall_accuracy_pct) + ' right)' : '') +
       (A.isNum(payload.window_days) ? ' · signals over ' + payload.window_days + ' days' : '') +
@@ -1636,16 +1589,16 @@
     $('cal-events').innerHTML = payload.events.length
       ? '<table><thead><tr><th>When</th><th>Ticker</th><th>Action</th><th>Detail</th></tr></thead><tbody>' +
         payload.events.map(function (event) {
-          return '<tr><td class="num">' + A.escapeHtml(event.when) + '</td>' +
+          return '<tr><td class="num">' + A.escapeHtml(A.day(event.when)) + '</td>' +
             '<td class="tkcell">' + A.escapeHtml(event.ticker) + '</td>' +
-            '<td>' + A.escapeHtml(event.action) + '</td>' +
-            '<td>' + A.escapeHtml(event.detail) + '</td></tr>';
+            '<td>' + A.escapeHtml(event.action.charAt(0).toUpperCase() + event.action.slice(1)) + '</td>' +
+            '<td>' + A.escapeHtml(event.detail.replace(/^(\d+) band\(s\)$/, function (_, n) { return n + (n === '1' ? ' band' : ' bands'); })) + '</td></tr>';
         }).join('') + '</tbody></table>'
       : '<div class="empty" style="padding:0 17px 16px">No calibration adjustments yet.</div>';
 
     $('cal-bands').innerHTML = accuracyTable(payload.confidence_bands, 'Predicted', [
       { header: 'Graded', first: function (row) { return A.escapeHtml(row.band); },
-        value: function (row) { return row.count; } },
+        value: function (row) { return row.count.toLocaleString('en-US'); } },
       { header: 'Observed', value: function (row) { return A.pct(row.observed_accuracy_pct); } }
     ]);
 
@@ -1656,7 +1609,7 @@
             (row.inverted ? ' <span class="badge b-mut">inverted</span>' : '') + '</span>';
         },
         value: function (row) { return A.pct(row.weight_pct); } },
-      { header: 'Graded', value: function (row) { return row.graded; } },
+      { header: 'Graded', value: function (row) { return row.graded.toLocaleString('en-US'); } },
       { header: 'Independent', value: function (row) { return row.independent === null || row.independent === undefined ? '—' : row.independent; } },
       { header: 'Accuracy', value: function (row) { return A.pct(row.accuracy_pct); } }
     ]);
@@ -1671,7 +1624,7 @@
       return '<div class="ctx"><h4>' + A.escapeHtml(pair[0]) + '</h4>' +
         (rows.length
           ? rows.map(function (row) {
-              return '<div class="row"><span>' + A.escapeHtml(row.label) + ' · ' + row.graded +
+              return '<div class="row"><span>' + A.escapeHtml(row.label) + ' · ' + row.graded.toLocaleString('en-US') +
                 ' graded</span><b>' + A.pct(row.accuracy_pct) + '</b></div>';
             }).join('')
           : '<div class="row"><span>Not enough graded calls yet.</span></div>') + '</div>';
@@ -1690,13 +1643,12 @@
         '<table><thead><tr><th>Signal</th><th class="num">Current</th><th class="num">Suggested</th>' +
         '<th class="num">Independent calls</th></tr></thead><tbody>' +
         suggestion.rows.map(function (row) {
-          var delta = row.suggested_pct - row.current_pct;
           // a signal is only reweighted once it has min_graded independent calls
           var calls = row.eligible ? String(row.independent)
             : row.independent + ' of ' + payload.min_graded;
           return '<tr><td>' + A.escapeHtml(row.name) + '</td>' +
             '<td class="num">' + A.pct(row.current_pct) + '</td>' +
-            '<td class="num ' + A.tone(delta) + '">' + A.pct(row.suggested_pct) + '</td>' +
+            '<td class="num">' + A.pct(row.suggested_pct) + '</td>' +
             '<td class="num"' + (row.eligible ? '' : ' style="color:var(--muted)"') + '>' +
               calls + '</td></tr>';
         }).join('') + '</tbody></table>' +
@@ -1704,7 +1656,7 @@
           A.escapeHtml(suggestion.note) + '</div>' : '');
       $('cal-weights-sub').textContent = 'Applies to ' + payload.ticker + ' only — each ticker ' +
         'keeps its own weights. Currently: ' + suggestion.source +
-        (suggestion.applied_at ? ' (' + suggestion.applied_at.slice(0, 16).replace('T', ' ') + ' UTC)' : '') +
+        (suggestion.applied_at ? ' (applied ' + when(suggestion.applied_at) + ')' : '') +
         '. The worker picks changes up on its next cycle.';
     }
 
@@ -1737,11 +1689,14 @@
     });
 
     $('cal-revert').addEventListener('click', function () {
-      if (!window.confirm('Clear every auto-applied weight override, inversion and confidence map, for all tickers?')) { return; }
-      A.post('/api/calibration/revert', {}).then(function () {
-        toast('Auto-calibration reverted for all tickers.', 'good');
-        loadCalibration();
-      }).catch(function (error) { toast(A.escapeHtml(error.message), 'bad'); });
+      ask('Undo all adjustments?', 'Every weight change, flipped signal and confidence correction the app made by itself is cleared, ' +
+        'for all tickers.', 'Undo all').then(function (yes) {
+        if (!yes) { return; }
+        A.post('/api/calibration/revert', {}).then(function () {
+          toast('All adjustments undone, for all tickers.', 'good');
+          loadCalibration();
+        }).catch(function (error) { toast(A.escapeHtml(error.message), 'bad'); });
+      });
     });
 
     function weights(action) {

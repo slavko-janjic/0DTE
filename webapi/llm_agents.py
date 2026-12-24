@@ -16,19 +16,19 @@ from agents.runner import agent_mode
 
 # A starting look per persona; config `avatar:` overrides any of it.
 DEFAULT_AVATARS = {
-    "momentum": {"color": "#f59e0b", "eyes": "sharp", "accessory": "visor"},
-    "contrarian": {"color": "#8b5cf6", "eyes": "squint", "accessory": "brow"},
-    "fundamentals": {"color": "#10b981", "eyes": "round", "accessory": "glasses"},
-    "event": {"color": "#3b82f6", "eyes": "round", "accessory": "headset"},
-    "gamma": {"color": "#ef4444", "eyes": "sharp", "accessory": "goggles"},
-    "yolo": {"color": "#ec4899", "eyes": "round", "accessory": "shades"},
+    "momentum": {"color": "#b8821f", "eyes": "tall", "accessory": "none"},
+    "contrarian": {"color": "#b5588c", "eyes": "dot", "accessory": "brow"},
+    "fundamentals": {"color": "#2b9183", "eyes": "dot", "accessory": "glasses"},
+    "event": {"color": "#3b7dd8", "eyes": "glance", "accessory": "none"},
+    "gamma": {"color": "#7a5fd0", "eyes": "narrow", "accessory": "none"},
+    "yolo": {"color": "#cf6a34", "eyes": "wide", "accessory": "none"},
 }
-FALLBACK_COLORS = ["#06b6d4", "#ec4899", "#84cc16", "#f97316", "#6366f1"]
+FALLBACK_COLORS = ["#3a8fa3", "#8a6d3b", "#6b8e4e", "#5b6bbf", "#a0596a"]
 
 
 def avatar_for(cfg: dict, index: int) -> dict:
     base = dict(DEFAULT_AVATARS.get(cfg["name"], {"color": FALLBACK_COLORS[index % len(FALLBACK_COLORS)],
-                                                   "eyes": "round", "accessory": "none"}))
+                                                   "eyes": "dot", "accessory": "none"}))
     base.update(cfg.get("avatar") or {})
     return base
 

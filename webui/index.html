@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light dark">
 <title>0DTE Console</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%233a5bd9'/><text x='16' y='22' font-size='16' font-family='monospace' font-weight='600' fill='white' text-anchor='middle'>0&#916;</text></svg>">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=18">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="styles.css?v=19">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="theme-color" content="#3a5bd9">
@@ -60,11 +60,13 @@
           <h2>Your paper account</h2>
           <div class="acct-bal num" id="home-balance">—</div>
           <div class="stat-row" id="home-account"></div>
+          <div class="home-chart" id="home-chart"></div>
+          <p class="sub" id="home-chart-note" hidden></p>
           <a class="acct-auto" href="#autopilot" data-go="autopilot" id="home-autopilot"></a>
         </div>
         <div class="card pad0">
           <div class="cardhead"><h2>Open right now</h2><span class="sub" id="home-open-sub"></span></div>
-          <div id="home-open"><div class="loading">Loading</div></div>
+          <div id="home-open"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
         </div>
       </div>
       <div class="card pad0">
@@ -75,8 +77,8 @@
             <button data-sort="return_pct" class="on">Return</button><button data-sort="vs_spy_pts">vs SPY</button><button data-sort="day_pnl" id="home-sort-day">Today</button>
           </div>
         </div>
-        <div class="scroll" id="home-bots"><div class="loading">Loading</div></div>
-        <p class="sub cardfoot">The coin flip picks calls or puts at random. A bot that can’t beat it hasn’t shown any skill yet.</p>
+        <div class="scroll" id="home-bots"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
+        <p class="sub cardfoot">The coin flip picks calls or puts at random. A bot that can’t beat it hasn’t shown any skill yet. Each trend line starts at zero and has its own scale.</p>
       </div>
     </section>
 
@@ -100,7 +102,7 @@
 
       <div class="card pad0">
         <div class="cardhead"><div class="hd" style="margin:0;flex:1"><div><h2>Open trades · <span class="scopename">—</span></h2><span class="sub" id="pos-sub">Valued at the price you could sell for. Take profit and stop loss close a trade automatically.</span></div></div></div>
-        <div class="scroll" id="positions"><div class="loading">Loading</div></div>
+        <div class="scroll" id="positions"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
         <!-- positions open in OTHER tickers while this view is narrowed to one -->
         <div class="banner info" id="pos-hidden" style="margin:0 17px 16px" hidden></div>
       </div>
@@ -143,7 +145,7 @@
 
       <div class="card pad0">
         <div class="cardhead"><div class="hd" style="margin:0;flex:1"><h2>Closed trades · <span class="scopename">—</span></h2><span class="sub">yours and the autopilot’s</span></div></div>
-        <div class="scroll" id="history"><div class="loading">Loading</div></div>
+        <div class="scroll" id="history"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
       </div>
     </section>
 
@@ -173,7 +175,7 @@
         <div class="stackcol span2">
           <div class="card">
             <div class="hd"><h2>What it would do now</h2><span class="badge b-mut num" id="ap-window">—</span></div>
-            <div id="ap-intents"><div class="loading">Loading</div></div>
+            <div id="ap-intents"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
           </div>
           <div class="card">
             <h2>Results · <span class="scopename">—</span></h2>
@@ -188,7 +190,7 @@
       </div>
       <div class="card">
         <h2>When it would switch to a new rule</h2>
-        <div id="ap-promotion"><div class="loading">Loading</div></div>
+        <div id="ap-promotion"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
       </div>
     </section>
 
@@ -196,13 +198,13 @@
       <div class="card pad0">
         <div class="cardhead"><div><h2>Rule bots</h2>
           <div class="sub">Each one follows a single fixed rule with its own paper money. Your account is not touched.</div></div></div>
-        <div class="scroll" id="ap-agents"><div class="loading">Loading</div></div>
+        <div class="scroll" id="ap-agents"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
       </div>
     </section>
 
     <section class="page" data-page="agents" hidden>
       <div id="llm-agents" class="stackcol">
-        <div class="agent-cards" id="agent-cards"><div class="loading">Loading</div></div>
+        <div class="agent-cards" id="agent-cards"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
         <div id="agent-detail"></div>
         <div class="card pad0">
           <div class="cardhead"><div><h2>Trades</h2>
@@ -215,7 +217,7 @@
 
     <!-- MARKET BRIEFING -->
     <section class="page" data-page="market" hidden>
-      <div class="grid g2" id="mkt-cards"><div class="loading">Loading</div></div>
+      <div class="grid g2" id="mkt-cards"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
       <div class="card pad0">
         <div class="cardhead"><h2>Most mentioned on Reddit</h2><span class="sub">last 24 hours, all stock subreddits</span></div>
         <div class="scroll" id="mkt-crowd"></div>
@@ -233,12 +235,12 @@
       <div class="grid g2">
         <div class="card">
           <h2>Before the open · <span class="tkname">—</span></h2>
-          <div id="setup-body"><div class="loading">Loading</div></div>
+          <div id="setup-body"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
         </div>
         <div class="card">
           <div class="hd"><h2>Market reading · <span class="tkname">—</span></h2>
             <span class="sig-live" id="sig-live"></span></div>
-          <div id="sig-body"><div class="loading">Loading</div></div>
+          <div id="sig-body"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
         </div>
       </div>
       <div class="card">
@@ -251,10 +253,7 @@
             <button data-range="session" class="on">Day</button><button data-range="4h">4 h</button>
             <button data-range="3d">3 days</button><button data-range="all">All</button>
           </div></div>
-        <div class="chart-wrap" id="chart-wrap">
-          <div id="chart"><div class="loading">Loading history</div></div>
-          <div class="chart-tip" id="chart-tip" hidden></div>
-        </div>
+          <div id="chart"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
         <div class="legend" id="chart-legend"></div>
         <details class="drawer" id="daily-drawer" hidden>
           <summary>Accuracy by day</summary>
@@ -270,7 +269,7 @@
           <div class="sub">Every idea trades on paper here without touching any account. With this many running, one winner can be luck.</div>
           <div class="sub" id="lab-era-note"></div></div>
           <div class="hdctl"><div class="pills" id="lab-era" hidden></div></div></div>
-        <div class="scroll" id="lab-table"><div class="loading">Loading</div></div>
+        <div class="scroll" id="lab-table"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
         <dl class="glossary cardfoot">
           <div><dt>vs coin flip</dt><dd>Average return per day minus the coin flip’s, on the same ticker and day.</dd></div>
           <div><dt>Certainty</dt><dd>How far the result is from pure luck (t). It counts from about 2 up or −2 down.</dd></div>
@@ -284,7 +283,7 @@
       <div class="grid g3">
         <div class="card span2">
           <div class="hd"><h2>Spread cost through the day · <span class="tkname">—</span></h2><span class="sub">typical day, same-day option nearest the share price</span></div>
-          <div id="cost-chart"><div class="loading">Loading quotes</div></div>
+          <div id="cost-chart"><div class="skel" role="status"><span class="vh">Loading</span><i></i><i></i><i></i></div></div>
           <div class="legend"><span><i style="background:var(--accent)"></i>Cost to buy and sell, % of the option’s price</span><span id="cost-cheapest"></span></div>
         </div>
         <div class="card">
@@ -360,9 +359,18 @@
 
 <div class="toasts" id="toasts"></div>
 
+<dialog class="ask" id="ask" aria-labelledby="ask-title" aria-describedby="ask-text">
+  <form method="dialog">
+    <h2 id="ask-title"></h2>
+    <p id="ask-text"></p>
+    <div class="ask-btns"><button class="btn ghost" value="no" autofocus>Cancel</button><button class="btn danger" value="yes" id="ask-yes"></button></div>
+  </form>
+</dialog>
+
 <!-- bump ?v= with any change: phones cache these hard, and a stale app.js
      against new markup breaks the page -->
-<script src="api.js?v=18"></script>
-<script src="app.js?v=18"></script>
+<script src="api.js?v=19"></script>
+<script src="charts.js?v=19"></script>
+<script src="app.js?v=19"></script>
 </body>
 </html>
