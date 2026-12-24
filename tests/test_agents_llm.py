@@ -273,7 +273,7 @@ def test_agents_overview_cards_and_trades(tmp_path):
     d.place_order(jid, "TSLA", "sell", 5)
     body = agents_payload(path, cfg)
     mom, con = body["agents"]
-    assert mom["avatar"]["accessory"] == "visor" and con["avatar"]["accessory"] == "brow"
+    assert mom["avatar"]["eyes"] == "tall" and con["avatar"]["accessory"] == "brow"
     assert con["mood"] == "asleep" and mom["mood"] == "neutral"
     assert mom["stats"]["trades"] == 2 and mom["stats"]["closed"] == 1
     assert [t["side"] for t in body["trades"]] == ["sell", "buy"]

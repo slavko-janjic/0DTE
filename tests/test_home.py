@@ -156,3 +156,39 @@ def test_every_running_strategy_has_a_written_name():
     text = (Path(__file__).parent.parent / "config" / "settings.yaml").read_text(encoding="utf-8")
     running = {s["name"] for s in yaml.safe_load(text)["shadow_strategies"]}
     assert running <= set(names.STRATEGY_NAMES)
+
+
+# --- the lines ------------------------------------------------------------------
+
+def test_every_line_ends_at_the_number_beside_it(db, config):
+    shadow_trade(db, "agent_morning", 500.0)
+    ledger.ensure_account(db, "momentum", 5000)
+    ledger.record_close(db, "momentum", "2026-12-22", equity=5000.0, cash=5000.0, stale_marks=0, spy=None)
+    ledger.record_close(db, "momentum", "2026-12-23", equity=4950.0, cash=4950.0, stale_marks=0, spy=None)
+    page = home.home_payload(db, config, at(WED, 17))
+    lines = {b["name"]: b["trend"] for b in page["bots"]}
+    assert lines["agent_morning"] == [["2026-12-22", 0.0], ["2026-12-23", 5.0]]
+    assert lines["momentum"][-1][0] == "2026-12-23"
+    for bot in page["bots"]:
+        if bot["trend"]:
+            assert bot["trend"][-1][1] == pytest.approx(bot["return_pct"], abs=0.01)
+    assert lines["agent_coin"] == []                           # no trades, no line
+
+
+def test_an_ai_agents_practice_days_are_not_on_its_line(db, config):
+    config["llm_agents"][0]["paper_from"] = "2026-12-23"
+    ledger.ensure_account(db, "momentum", 5000)
+    for day in ("2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23"):
+        ledger.record_close(db, "momentum", day, equity=5000.0, cash=5000.0, stale_marks=0, spy=None)
+    page = home.home_payload(db, config, at(WED, 17))
+    agent = next(b for b in page["bots"] if b["name"] == "momentum")
+    assert [day for day, _ in agent["trend"]] == ["2026-12-22", "2026-12-23"]
+
+
+def test_the_account_line_adds_up_closed_trades(db, config):
+    assert home.home_payload(db, config, at(WED, 17))["account"]["trend"] == []
+    engine.buy(db, "SPY", "put", 700.0, "2026-12-23", 2.0, 1, 0.1)
+    with storage.connect(db) as conn:
+        conn.execute("UPDATE positions SET status='closed', pnl=75.0, exit_time=?", (at(WED, 11).isoformat(),))
+    assert home.home_payload(db, config, at(WED, 17))["account"]["trend"] == [
+        ["2026-12-22", 0.0], ["2026-12-23", 75.0]]
