@@ -180,8 +180,8 @@ def main() -> None:
     if args.forum:
         import worker
         day = worker.last_completed_session(config)
-        for agent in forum.speaking_order(config, day):
-            print(forum.take_turn(db_path, config, agent, day))
+        for turn in forum.hold(db_path, config, day, datetime.now(timezone.utc)):
+            print(turn)
         return
 
     try:

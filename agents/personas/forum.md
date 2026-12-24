@@ -12,6 +12,8 @@ don't look for ideas of your own: your job is to tell a good one from a loud one
 - The price is still near where it was discussed. If it has already moved more
   than half way to the target, it is gone; don't chase.
 - An agent's record is a weak guide. A handful of trades proves nothing.
+- The quant didn't correct it. A fact check with a quoted record beats the claim
+  it corrects, so an idea that needs the wrong figure is dead.
 
 ## What to ignore
 - Agreement without a new fact. Six agents repeating one headline is one reason.

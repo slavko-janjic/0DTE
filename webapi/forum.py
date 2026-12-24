@@ -21,9 +21,12 @@ ACTION_NAMES = {"open": "Bought", "add": "Added", "reduce": "Sold part", "close"
 
 
 def _writers(config: dict) -> dict[str, dict]:
-    return {cfg["name"]: {"name": cfg["name"], "label": cfg.get("label", cfg["name"]), "kind": "AI agent",
+    quant = discussion.settings(config).get("quant")
+    extra = {"quant": {"name": "quant", "label": quant.get("label", "Quant"), "kind": "Quant",
+                       "avatar": llm_agents.avatar_for({**quant, "name": "quant"}, 2)}} if quant else {}
+    return {**extra, **{cfg["name"]: {"name": cfg["name"], "label": cfg.get("label", cfg["name"]), "kind": "AI agent",
                           "avatar": llm_agents.avatar_for(cfg, i)}
-            for i, cfg in enumerate(a for a in config.get("llm_agents") or [] if a.get("name"))}
+            for i, cfg in enumerate(a for a in config.get("llm_agents") or [] if a.get("name"))}}
 
 
 def _entry_kind(entry, orders: list[dict]) -> str:
@@ -41,7 +44,7 @@ def _entry_kind(entry, orders: list[dict]) -> str:
 def _journal_item(e) -> dict:
     orders = json.loads(e["orders_json"]) if e["orders_json"] else []
     return {"id": f"J{e['id']}", "by": e["agent"], "at": e["at"], "kind": _entry_kind(e, orders),
-            "quiet": e["action"] == "no_action", "ticker": e["ticker"], "text": e["thesis"], "evidence": e["evidence"],
+            "quiet": e["action"] == "no_action", "ticker": None if e["ticker"] == "NONE" else e["ticker"], "text": e["thesis"], "evidence": e["evidence"],
             "confidence": e["confidence"], "stop": e["stop"], "target": e["target"], "hold_until": e["hold_until"],
             "orders": [{k: o.get(k) for k in ("status", "side", "qty", "instrument", "price", "rule", "detail")}
                        for o in orders], "replies": []}
@@ -118,7 +121,7 @@ def forum_payload(db_path: str, config: dict, days: int = 7, now: datetime | Non
     writers = _writers(config)
     entries = [e for e in store.journal_entries(db_path, since.isoformat(), answered) if e["agent"] in writers]
     trades, rule_writers = _rule_trades(db_path, config, since.isoformat())
-    trades += [t for name in writers for t in _expiries(db_path, name, since.isoformat())]
+    trades += [t for name in writers if name != "quant" for t in _expiries(db_path, name, since.isoformat())]
     threads = _threads(entries, posts) + trades
     for t in threads:
         t["last"] = max([t["at"]] + [r["at"] for r in t["replies"]])
@@ -127,4 +130,4 @@ def forum_payload(db_path: str, config: dict, days: int = 7, now: datetime | Non
     cfg = discussion.settings(config)
     return {"days": days, "threads": threads, "writers": {**rule_writers, **writers},
             "discussion": {"enabled": bool(cfg.get("enabled")), "minutes_after_close": cfg.get("minutes_after_close", 30),
-                           "last": store.last_discussion(db_path)}}
+                           "quant": bool((cfg.get("quant") or {}).get("enabled")), "last": store.last_discussion(db_path)}}

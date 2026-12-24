@@ -17,10 +17,11 @@ from pathlib import Path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS forum_posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    author TEXT NOT NULL,             -- llm_agents name
+    author TEXT NOT NULL,             -- llm_agents name, or 'quant'
     at TEXT NOT NULL,                 -- UTC ISO
     day TEXT NOT NULL,                -- the trading day discussed
-    kind TEXT NOT NULL,               -- idea | finding | question | answer | agree | disagree
+    kind TEXT NOT NULL,               -- idea | finding | question | answer | agree | disagree;
+                                      -- the quant's: scoreboard | fact check | review | test idea
     ticker TEXT,
     text TEXT NOT NULL,
     reply_post INTEGER,               -- forum_posts.id it answers, or
