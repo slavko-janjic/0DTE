@@ -25,8 +25,10 @@ from signals import day_setup as day_setup_mod
 from storage import db as storage
 from storage import shares as share_book
 from worker import (
-    gate_confidence_for, is_market_open, minutes_since_market_open, minutes_to_market_close,
+    _is_trading_day as is_trading_day, gate_confidence_for, is_market_open,
+    minutes_since_market_open, minutes_to_market_close, next_trading_day, session_bounds,
 )
+from webapi.names import strategy_name
 
 CATEGORY_INFO = {
     "technicals": ("Technicals", "Is the short-term price trend pointing up or down right now "
@@ -120,7 +122,16 @@ def market_clock(config: dict, now: datetime | None = None) -> dict:
     else:
         progress, label, urgency = 0.0, "Market closed", "calm"
 
+    next_open = next_close = None
+    if not open_now:
+        today = now.date()
+        upcoming = (today if is_trading_day(config, today) and now < session_bounds(config, today)[0]
+                    else next_trading_day(config, today))
+        next_open, next_close = (at.isoformat() for at in session_bounds(config, upcoming))
+
     return {
+        "next_open": next_open,          # both None while the market is open
+        "next_close": next_close,
         "open": open_now,
         "progress": progress,
         "minutes_to_close": to_close,
@@ -753,6 +764,7 @@ def lab_payload(db_path: str, config: dict, ticker: str | None = None,
             verdict = f"not run on {ticker}"
         rows.append({
             "name": name,
+            "label": strategy_name(name),
             "trades": card["trades"] if card else 0,
             "win_rate_pct": _num(card["win_rate_pct"]) if card else None,
             "total_pnl": _num(card["total_pnl"]) if card else None,
@@ -774,7 +786,8 @@ def lab_payload(db_path: str, config: dict, ticker: str | None = None,
             "era": era, "cutover": _iso(cutover), "null": NULL_STRATEGY,
             "family": vs_null(closed, tz, groups={"morning family": family}).get("morning family")
                       if family else None,
-            "family_members": family}
+            "family_members": family,
+            "family_labels": [strategy_name(name) for name in family]}
 
 
 # --- cost of trading ------------------------------------------------------
@@ -977,7 +990,7 @@ def promotion_status(db_path: str, config: dict) -> dict | None:
     se = (abs(edge["mean_pct"] / edge["t"]) if edge["mean_pct"] is not None and edge["t"]
           else None)
     return {
-        "candidate": candidate, "family": family,
+        "candidate": candidate, "candidate_label": strategy_name(candidate), "family": family,
         "days": edge["days"], "min_days": min_days,
         "t": edge["t"], "min_t": min_t, "edge_pct": edge["mean_pct"],
         "se_pct": _num(se),
@@ -1003,6 +1016,7 @@ def _share_bot_row(db_path: str, bot: dict, today: date, tz: ZoneInfo) -> dict:
     equity = start + sum(pnls) + unrealized
     return {
         "name": bot["name"], "label": bot.get("label", bot["name"]), "follows": "shares, not options",
+        "follows_label": "Shares, not options",
         "about": bot.get("about"), "starting_balance": start, "equity": _num(equity),
         "cash": _num(start + sum(pnls) - sum(r["shares"] * r["entry_price"] for r in held)),
         "realized": _num(sum(pnls)), "return_pct": _num((equity / start - 1) * 100),
@@ -1041,6 +1055,8 @@ def agents_payload(db_path: str, config: dict) -> dict:
         agents.append({
             "name": name,
             "label": agent.get("label", name),
+            "follows_label": " + ".join(strategy_name(key) for key in (
+                agent["follows"] if isinstance(agent.get("follows"), list) else [agent.get("follows")])),
             "follows": " + ".join(agent["follows"]) if isinstance(agent.get("follows"), list)
                        else agent.get("follows"),
             "about": agent.get("about"),

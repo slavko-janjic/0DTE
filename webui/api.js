@@ -47,6 +47,11 @@
 
   function isNum(value) { return typeof value === 'number' && isFinite(value); }
 
+  /* '+', a minus, or nothing when the shown digits are all zero. */
+  function sign(value, digits) {
+    return Number(Math.abs(value).toFixed(digits)) === 0 ? '' : (value < 0 ? MINUS : '+');
+  }
+
   function money(value, digits) {
     if (!isNum(value)) { return '—'; }
     var abs = Math.abs(value).toLocaleString('en-US', {
@@ -60,7 +65,7 @@
     var abs = Math.abs(value).toLocaleString('en-US', {
       minimumFractionDigits: digits || 0, maximumFractionDigits: digits || 0
     });
-    return (value < 0 ? MINUS : '+') + '$' + abs;
+    return sign(value, digits || 0) + '$' + abs;
   }
 
   function pct(value, digits) {
@@ -71,7 +76,7 @@
   function signedPct(value, digits) {
     if (!isNum(value)) { return '—'; }
     var d = digits === undefined ? 1 : digits;
-    return (value < 0 ? MINUS : '+') + Math.abs(value).toFixed(d) + '%';
+    return sign(value, d) + Math.abs(value).toFixed(d) + '%';
   }
 
   function num(value, digits) {

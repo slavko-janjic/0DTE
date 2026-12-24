@@ -26,3 +26,10 @@ def test_exit_choices_always_include_the_value_in_force():
     assert run_js("A.exitChoices([null, 5, 10, 50], 35)") == [None, 5, 10, 35, 50]
     assert run_js("A.exitChoices([null, 5, 10, 50], 10)") == [None, 5, 10, 50]
     assert run_js("A.exitChoices([null, 5, 10, 50], null)") == [None, 5, 10, 50]
+
+
+def test_a_result_of_zero_has_no_plus_sign():
+    """An untouched bot showed "+$0" and "+0.0%", which reads like a small gain."""
+    assert run_js("[A.signedMoney(0), A.signedPct(0, 1), A.signedPct(0.04, 1), A.signedMoney(-0.2)]") == [
+        "$0", "0.0%", "0.0%", "$0"]
+    assert run_js("[A.signedMoney(6), A.signedPct(-1.52, 1), A.signedMoney(null)]") == ["+$6", "\u22121.5%", "\u2014"]
