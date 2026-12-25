@@ -12,6 +12,7 @@ from analytics import quant as figures
 from broker.risk import MarketState
 from config import load_settings
 from storage import agent_journal as journal
+from storage import agent_ledger as ledger
 from storage import db as storage
 from storage import forum as store
 
@@ -29,6 +30,14 @@ CONFIG = {
                    {"name": "contrarian", "label": "Contrarian", "mode": "live"}],
 }
 no_prices = lambda *a: "symbol | price\nCCL | 30.42"                          # noqa: E731
+
+
+@pytest.fixture(autouse=True)
+def reports(monkeypatch):
+    """What the earnings feed answers: nothing, unless a test fills it in."""
+    dates = {}
+    monkeypatch.setattr("data.market_data.get_next_earnings_date", dates.get)
+    return dates
 
 
 @pytest.fixture
@@ -194,6 +203,81 @@ def test_only_todays_posts_by_others_are_checked(path):
     items = [{"post": f"P{p}", "claim": "on a strike every time I looked", "source": f"J{entry}",
               "quote": "between the 673 and 674 strikes", "text": "No."} for p in (old, own)]
     assert quant.take_step(path, CONFIG, DAY, quant.CHECK, at(17), answer(items), no_prices)["posts"] == 0
+
+
+def held(path, agent, symbol, opened):
+    ledger.ensure_account(path, agent, 5000)
+    with storage.connect(path) as conn:
+        conn.execute("INSERT INTO agent_positions (agent, instrument, asset, symbol, qty, avg_cost, multiplier, opened_at) "
+                     "VALUES (?,?,'stock',?,2,460,1,?)", (agent, symbol, symbol, opened.astimezone(timezone.utc).isoformat()))
+
+
+def note(path, agent, when, text, ticker=None):
+    entry = journal.add_entry(path, agent, None, "note", text, ticker=ticker)
+    with storage.connect(path) as conn:
+        conn.execute("UPDATE agent_journal SET at = ? WHERE id = ?", (when.astimezone(timezone.utc).isoformat(), entry))
+    return entry
+
+
+def test_a_wrong_report_date_is_caught_by_the_feed_or_by_the_agents_own_earlier_note(path, reports):
+    reports["MSFT"] = "2027-01-27"
+    held(path, "momentum", "MSFT", at(10, 0, date(2026, 12, 9)))
+    old = note(path, "momentum", at(12, 0, date(2026, 12, 7)), "MSFT reports in late Jan, so I size for that.")
+    post = store.add_post(path, "momentum", DAY.isoformat(), "finding", "I hold MSFT until Feb 5, ahead of the Feb report.", ticker="MSFT")
+    base = {"post": f"P{post}", "claim": "ahead of the Feb report", "already": None, "text": "It is expected around January 27."}
+    for source, quote, line in (
+            ("EARNINGS", "MSFT is expected to report next around 2027-01-27", "From the earnings dates: "),
+            (f"J{old}", "MSFT reports in late Jan", "Momentum swing's journal, Dec 7 12:00: ")):
+        complete = answer([{**base, "source": source, "quote": quote}])
+        assert quant.take_step(path, CONFIG, DAY, quant.CHECK, at(17), complete, no_prices)["posts"] == 1
+        assert store.posts(path, DAY.isoformat())[-1]["text"].splitlines()[1] == f"{line}“{quote}”"
+    assert "around 2027-01-27 (Wednesday), an estimate" in complete.prompts[0]
+
+
+def test_the_feed_is_asked_about_companies_only_and_old_or_broken_dates_are_left_out(path, reports):
+    reports.update({"SPY": "2027-01-01", "OLD": "2026-10-28", "ODD": "NaT", "CCL": "2026-12-22"})
+    held(path, "contrarian", "CCL", at(10))
+    for t in ("SPY", "NONE", "OLD", "ODD", "NEW"):
+        store.add_post(path, "momentum", DAY.isoformat(), "finding", f"About {t}.", ticker=t)
+    _, sources, _ = quant.check_material(path, CONFIG, DAY, no_prices)
+    assert sources["EARNINGS"] == "CCL is expected to report next around 2026-12-22 (Tuesday), an estimate."
+
+
+def test_earlier_notes_cover_open_trades_only_and_keep_their_start_and_end(path):
+    held(path, "momentum", "MSFT", at(10, 0, date(2026, 12, 9)))
+    mine = [note(path, "momentum", at(9, i, date(2026, 12, 10)), f"MSFT note number {i} of many.") for i in range(20)]
+    first = note(path, "momentum", at(12, 0, date(2026, 12, 7)), "Watching this one before buying.", "MSFT")
+    left_out = [note(path, "momentum", at(12, 0, date(2026, 11, 20)), "MSFT, long before the trade."),
+                note(path, "momentum", at(12, 0, date(2026, 12, 11)), "AMD is not something I hold.", "AMD"),
+                note(path, "contrarian", at(12, 0, date(2026, 12, 11)), "MSFT is not my trade at all.", "MSFT")]
+    today = note(path, "momentum", at(12), "MSFT still looks fine today.", "MSFT")
+    prompt, sources, _ = quant.check_material(path, CONFIG, DAY, no_prices)
+    earlier = prompt.split("EARLIER NOTES")[1].split("EARLIER POSTS")[0]
+    assert earlier.count("[J") == quant.FIRST_NOTES + quant.LAST_NOTES - 1        # today's is under JOURNALS
+    assert f"[J{mine[0]}]" in earlier and f"[J{mine[-1]}]" in earlier and f"[J{mine[8]}]" not in earlier
+    assert not any(f"J{i}" in sources for i in left_out) and prompt.count(f"[J{today}]") == 1
+    assert f"J{first}" in sources
+
+
+def test_a_correction_someone_already_made_is_not_repeated(path):
+    entry, post = talk(path)
+    reply = store.add_post(path, "momentum", DAY.isoformat(), "disagree", "It was between two strikes at 13:00.", reply_post=post)
+    good = {"post": f"P{post}", "claim": "on a strike every time I looked", "source": f"J{entry}",
+            "quote": "between the 673 and 674 strikes", "text": "Not every time."}
+    says = lambda already: answer([{**good, "already": already}] * 5)     # noqa: E731
+    assert quant.take_step(path, CONFIG, DAY, quant.CHECK, at(17), says(f"[P{reply}]"), no_prices)["posts"] == 0
+    # a post that isn't there, or isn't later than the claim, answers nothing
+    for already in (None, "P999", f"P{post}", f"J{entry}"):
+        assert quant.take_step(path, CONFIG, DAY, quant.CHECK, at(17), says(already), no_prices)["posts"] == 1
+
+
+def test_repeats_dont_use_up_the_places_for_new_checks(path):
+    entry, post = talk(path)
+    reply = store.add_post(path, "momentum", DAY.isoformat(), "disagree", "It was between two strikes at 13:00.", reply_post=post)
+    item = {"post": f"P{post}", "claim": "on a strike every time I looked", "source": f"J{entry}",
+            "quote": "between the 673 and 674 strikes", "text": "Not every time."}
+    items = [{**item, "already": f"P{reply}"}] * quant.MAX_CHECKS + [item]
+    assert quant.take_step(path, CONFIG, DAY, quant.CHECK, at(17), answer(items), no_prices)["posts"] == 1
 
 
 # --- the weekly review ---------------------------------------------------------------------

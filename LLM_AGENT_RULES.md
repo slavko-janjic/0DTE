@@ -150,9 +150,11 @@ sharing ideas helps, without spoiling the test of the six:
   so it is not an agent under test and doesn't count towards K. It posts a
   scoreboard computed from the books, checks the day's claims against the records,
   and reviews the losing trades after the week's last session. A check is posted
-  only if both its quotes, the claim and the record, are really there. It may
-  propose a test; a rule changes only after a test on new data, with the bar
-  written down first. The six don't see it when they trade.
+  only if both its quotes, the claim and the record, are really there, and not if a
+  later post already made it. The records include expected earnings dates and each
+  agent's earlier notes on the trades it still holds. It may propose a test; a rule
+  changes only after a test on new data, with the bar written down first. The six
+  don't see it when they trade.
 - It is the seventh agent to run, so the pass mark stays at t >= 2.0. An eighth
   agent or version raises it for all (see "Why these numbers").
 - Changing how the discussion is held (its members, prompt, model or timing) once
@@ -260,3 +262,9 @@ Found while writing this, by reading the code:
   test discussion, and in a second run all three false claims planted there, without
   touching two true ones. A fact check costs about 14,000 tokens, a weekly review
   about 4,000.
+- 2026-12-25: two fixes to the quant's fact check, before the practice week of `forum`
+  starts. On 2026-12-24 it missed a wrong Microsoft report date ("the Feb report",
+  expected around January 27) because it saw neither earnings dates nor older
+  journals, and it repeated a correction Contrarian had already made. It now gets
+  both, and drops a check that a later post already made. Nothing the six are given
+  when they trade changed.
