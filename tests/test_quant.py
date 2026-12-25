@@ -267,6 +267,31 @@ def test_a_note_that_dates_the_report_survives_a_long_history(path):
     assert ids[8] in kept and ids[9] not in kept and kept == sorted(set(kept))
 
 
+@pytest.mark.parametrize("text, dates_it", [
+    ("AI capex returns fall short at the next earnings report (late Jan), or", True),
+    ("Azure guide is cut or missed in the Jan report, OpenAI's", True),
+    ("Earnings are due around 2027-01-27.", True),
+    ("Growth decelerates in this market. Review at the next earnings report.", False),
+    ("Earnings beat, margins held and the report was read in December.", False),
+])
+def test_what_counts_as_dating_a_report(text, dates_it):
+    assert bool(quant.REPORT_DATE.search(text)) == dates_it
+
+
+def test_the_entry_that_opened_the_trade_is_always_kept(path):
+    held(path, "momentum", "MSFT", at(10, 0, date(2026, 12, 9)))
+    ids = [note(path, "momentum", at(9, i, date(2026, 12, 8)), f"MSFT note number {i}.") for i in range(20)]
+    with storage.connect(path) as conn:
+        conn.execute("UPDATE agent_journal SET action = 'open' WHERE id = ?", (ids[7],))
+    assert ids[7] in [e["id"] for e in quant.notes_on_open_trades(path, CONFIG)]
+
+
+def test_references_in_a_check_become_names():
+    rows = {"P7": {"author": "momentum"}, "J3": {"agent": "contrarian"}}
+    said = quant._named("P7 also said so, and [J3]. P99 is nobody.", rows, forum.agent_labels(CONFIG))
+    assert said == "Momentum swing's post also said so, and Contrarian's journal. P99 is nobody."
+
+
 def test_the_earnings_line_says_who_plans_to_hold_through_the_report(path, reports):
     reports.update({"MSFT": "2027-01-27", "CCL": "2027-03-29"})
     for symbol in ("MSFT", "CCL"):

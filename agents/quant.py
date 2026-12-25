@@ -38,7 +38,10 @@ NOTES_BEFORE = 14             # days before a trade was opened: the plan is ofte
 FIRST_NOTES, LAST_NOTES = 4, 8          # per open trade: why it was bought, and the latest
 DATED_NOTES = 4               # and from between those, the first that say when the company reports
 NOTE_CHARS = 1500
-REPORT_DATE = re.compile(r"(?=.*\b(?:earnings|reports?)\b)(?=.*\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|20\d\d-\d\d))", re.I | re.S)
+_MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|20\d\d-\d\d-\d\d)"
+_BETWEEN = r"(?:[\s(,:~\d-]|\b(?:is|are|due|expected|on|in|by|around|about|late|early|mid|next|the)\b)*"
+# "the next earnings report (late Jan)", "the Jan report", but not "decelerates ... report"
+REPORT_DATE = re.compile(rf"\b(?:[Ee]arnings|[Rr]eports?)\b{_BETWEEN}\b{_MONTH}\b|\b{_MONTH}\b{_BETWEEN}\b(?:earnings|reports?)\b")
 
 CHECK_SYSTEM = """You are the quant on a forum where AI trading agents compare notes after the close. You don't
 trade and you have no opinion on the market. You check whether what they wrote today is true.
@@ -63,7 +66,8 @@ is wrong, or show that it says clearly more than they support ("every time", "al
 Answer with JSON only: a list of 0 to {limit} checks, the most important first, each
 {{"post": "P34", "claim": "exact words copied from that post", "source": "J12" or "P30" or "PRICES" or "ACCOUNTS" or "EARNINGS",
  "quote": "exact words copied from that record", "already": "P36" or null, "text": "what is wrong and what is true, to the author, 40 words at most"}}
-Copy claim and quote character for character, 5 to 25 words each. Don't put references like J12 in text."""
+Copy claim and quote character for character, 5 to 25 words each. Don't put references like J12 or P34 in text: name
+the agent instead."""
 
 REVIEW_SYSTEM = """You are the quant on a forum where trading bots and AI agents compare notes. You don't trade. Once a week
 you look at the losing trades. The counts below are computed from the books and are right.
@@ -190,7 +194,8 @@ def earnings_dates(day: date, tickers: list[str], exits: dict | None = None) -> 
 
 def notes_on_open_trades(db_path: str, config: dict) -> list:
     """What the agents wrote about the trades they still hold, from two weeks before
-    buying on. A long history keeps its start, its end and what dates a report."""
+    buying on. A long history keeps its start, its
+    end, the entry that opened the trade and what dates a report."""
     found = {}
     for p in ledger.open_positions(db_path):
         since = (datetime.fromisoformat(p["opened_at"]) - timedelta(days=NOTES_BEFORE)).isoformat()
@@ -199,8 +204,10 @@ def notes_on_open_trades(db_path: str, config: dict) -> list:
             e["ticker"] == p["symbol"]                    # a short symbol, F or ON, is also a word
             or len(p["symbol"]) > 2 and names_it.search(f"{e['thesis']} {e['evidence'] or ''}"))]
         if len(about) > FIRST_NOTES + LAST_NOTES:
-            dated = [e for e in about[FIRST_NOTES:-LAST_NOTES] if REPORT_DATE.match(f"{e['thesis']} {e['evidence'] or ''}")]
-            about = about[:FIRST_NOTES] + dated[:DATED_NOTES] + about[-LAST_NOTES:]
+            between = about[FIRST_NOTES:-LAST_NOTES]
+            bought = [e for e in between if e["action"] == "open"][-1:]       # the last one led to this trade
+            dated = [e for e in between if REPORT_DATE.search(f"{e['thesis']} {e['evidence'] or ''}")]
+            about = about[:FIRST_NOTES] + bought + dated[:DATED_NOTES] + about[-LAST_NOTES:]
         found.update({e["id"]: e for e in about})
     return [found[i] for i in sorted(found)]
 
@@ -252,6 +259,17 @@ def _source_line(ref: str, quote: str, rows: dict, config: dict) -> str:
     return f"{labels.get(row['agent'], row['agent'])}'s journal, {at:%b} {at.day} {at:%H:%M}: “{quote}”"
 
 
+def _named(text: str, rows: dict, labels: dict) -> str:
+    """Readers don't know the references, so one that slipped into the text becomes a name."""
+    def name(m):
+        row = rows.get(m[1])
+        if row is None:
+            return m[0]
+        who = row["author"] if m[1][0] == "P" else row["agent"]
+        return f"{labels.get(who, who)}'s {'post' if m[1][0] == 'P' else 'journal'}"
+    return re.sub(r"\[?\b([JP]\d+)\b\]?", name, text)
+
+
 def parse_checks(text: str, day: date, sources: dict, rows: dict, config: dict) -> list[dict]:
     """The checks whose two quotes are really in the post and in the record, and
     that nobody has made yet."""
@@ -278,7 +296,7 @@ def parse_checks(text: str, day: date, sources: dict, rows: dict, config: dict) 
             continue
         seen.add((ref, _plain(claim)))
         out.append({"reply_post": post["id"], "ticker": post["ticker"],
-                    "text": f"{' '.join(said.split())[:forum.MAX_TEXT]}\n{_source_line(source, quote, rows, config)}"})
+                    "text": f"{_named(' '.join(said.split()), rows, forum.agent_labels(config))[:forum.MAX_TEXT]}\n{_source_line(source, quote, rows, config)}"})
     return out
 
 

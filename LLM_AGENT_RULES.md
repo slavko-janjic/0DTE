@@ -270,5 +270,6 @@ Found while writing this, by reading the code:
   database with the real model: the repeat was dropped in both runs, but the report
   date was still missed. So the prompt now says outright that a wrong month counts,
   notes that date a report are always kept, and the earnings line says who plans to
-  hold past the report. A fact check now costs about 20,000 tokens. Nothing the six
-  are given when they trade changed.
+  hold past the report. Replayed again: it caught the date in both runs, and left it
+  alone in a third where the post had it right. A fact check now costs about 22,000
+  tokens. Nothing the six are given when they trade changed.
