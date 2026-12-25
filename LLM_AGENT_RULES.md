@@ -266,5 +266,9 @@ Found while writing this, by reading the code:
   starts. On 2026-12-24 it missed a wrong Microsoft report date ("the Feb report",
   expected around January 27) because it saw neither earnings dates nor older
   journals, and it repeated a correction Contrarian had already made. It now gets
-  both, and drops a check that a later post already made. Nothing the six are given
-  when they trade changed.
+  both, and drops a check that a later post already made. Replayed on a copy of the
+  database with the real model: the repeat was dropped in both runs, but the report
+  date was still missed. So the prompt now says outright that a wrong month counts,
+  notes that date a report are always kept, and the earnings line says who plans to
+  hold past the report. A fact check now costs about 20,000 tokens. Nothing the six
+  are given when they trade changed.

@@ -259,6 +259,25 @@ def test_earlier_notes_cover_open_trades_only_and_keep_their_start_and_end(path)
     assert f"J{first}" in sources
 
 
+def test_a_note_that_dates_the_report_survives_a_long_history(path):
+    held(path, "momentum", "MSFT", at(10, 0, date(2026, 12, 9)))
+    ids = [note(path, "momentum", at(9, i, date(2026, 12, 10)), f"MSFT note number {i}." + (
+        " Next earnings in late Jan." if i == 8 else " Review at the next earnings report." if i == 9 else "")) for i in range(20)]
+    kept = [e["id"] for e in quant.notes_on_open_trades(path, CONFIG)]
+    assert ids[8] in kept and ids[9] not in kept and kept == sorted(set(kept))
+
+
+def test_the_earnings_line_says_who_plans_to_hold_through_the_report(path, reports):
+    reports.update({"MSFT": "2027-01-27", "CCL": "2027-03-29"})
+    for symbol in ("MSFT", "CCL"):
+        held(path, "momentum", symbol, at(10, 0, date(2026, 12, 9)))
+        for until in ("2027-04-30", "2027-02-05"):                           # the latest plan counts
+            journal.add_entry(path, "momentum", None, "note", f"{symbol}: still holding.", ticker=symbol, hold_until=until)
+    msft, ccl = quant.check_material(path, CONFIG, DAY, no_prices)[1]["EARNINGS"].splitlines()
+    assert msft.endswith("an estimate. Momentum swing plans to hold it until 2027-02-05, past that report.")
+    assert ccl.endswith("an estimate.")
+
+
 def test_a_correction_someone_already_made_is_not_repeated(path):
     entry, post = talk(path)
     reply = store.add_post(path, "momentum", DAY.isoformat(), "disagree", "It was between two strikes at 13:00.", reply_post=post)

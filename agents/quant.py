@@ -36,7 +36,9 @@ REVIEW_DAYS = 91
 MIN_QUOTE = 8                 # characters: shorter "quotes" match by accident
 NOTES_BEFORE = 14             # days before a trade was opened: the plan is often older than the trade
 FIRST_NOTES, LAST_NOTES = 4, 8          # per open trade: why it was bought, and the latest
+DATED_NOTES = 4               # and from between those, the first that say when the company reports
 NOTE_CHARS = 1500
+REPORT_DATE = re.compile(r"(?=.*\b(?:earnings|reports?)\b)(?=.*\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|20\d\d-\d\d))", re.I | re.S)
 
 CHECK_SYSTEM = """You are the quant on a forum where AI trading agents compare notes after the close. You don't
 trade and you have no opinion on the market. You check whether what they wrote today is true.
@@ -48,9 +50,11 @@ is wrong, or show that it says clearly more than they support ("every time", "al
 - Opinions, plans, predictions and advice are not factual claims. A claim the records don't cover is not wrong.
 - If two records disagree with each other, leave it. But an author's own journal repeating the claim is not a
   record in its favour.
-- When a post dates a company's next report, even as part of a plan, compare it with EARNINGS and with the
-  author's EARLIER NOTES. Those dates are estimates: a few days' difference is fine, another month is not. Say
-  "expected around", never that the date is certain.
+- When a post says when a company reports next, that is a factual claim, even inside a plan ("after the March
+  report"). Compare it with EARNINGS and with the author's EARLIER NOTES. If the post names a month and the
+  report is expected in another one, report it, however close the two are: someone who has the month wrong can
+  hold through a report without meaning to. If it names a day, a few days' difference is fine. The dates are
+  estimates, so say "expected around", never that one is certain.
 - Read the posts that came after the claim. If one of them already points out the mistake, or the author took
   it back, name that post in "already": the check is then not posted. Otherwise "already" is null.
 - Finding nothing is a normal result. A wrong correction is worse than a missed mistake.
@@ -156,9 +160,20 @@ def _list(text: str) -> list:
         raise ValueError(f"not valid JSON: {exc}") from exc
 
 
-def earnings_dates(day: date, tickers: list[str]) -> str:
-    """When each company is expected to report next, one line each. The feed's
-    dates are estimates until the company confirms them. No date, no line."""
+def planned_exits(entries: list, positions: list, labels: dict) -> dict[str, dict[str, str]]:
+    """{symbol: {agent's label: the date it last said it would hold until}} for open trades."""
+    out = {}
+    for p in positions:
+        plans = [e["hold_until"] for e in entries if (e["agent"], e["ticker"]) == (p["agent"], p["symbol"]) and e["hold_until"]]
+        if plans:
+            out.setdefault(p["symbol"], {})[labels[p["agent"]]] = plans[-1]
+    return out
+
+
+def earnings_dates(day: date, tickers: list[str], exits: dict | None = None) -> str:
+    """When each company is expected to report next, one line each, and who plans to
+    hold it past that. The feed's dates are estimates until the company confirms
+    them. No date, no line."""
     from data.market_data import get_next_earnings_date
     lines = []
     for t in tickers:
@@ -167,13 +182,15 @@ def earnings_dates(day: date, tickers: list[str]) -> str:
         except ValueError:
             continue
         if when >= day:                                   # a stale feed still gives the last report
-            lines.append(f"{t} is expected to report next around {when} ({when:%A}), an estimate.")
+            past = [f"{who} plans to hold it until {until}, past that report."
+                    for who, until in (exits or {}).get(t, {}).items() if until[:10] > when.isoformat()]
+            lines.append(" ".join([f"{t} is expected to report next around {when} ({when:%A}), an estimate."] + past))
     return "\n".join(lines)
 
 
 def notes_on_open_trades(db_path: str, config: dict) -> list:
     """What the agents wrote about the trades they still hold, from two weeks before
-    buying on. A long history keeps its start and its end."""
+    buying on. A long history keeps its start, its end and what dates a report."""
     found = {}
     for p in ledger.open_positions(db_path):
         since = (datetime.fromisoformat(p["opened_at"]) - timedelta(days=NOTES_BEFORE)).isoformat()
@@ -182,7 +199,8 @@ def notes_on_open_trades(db_path: str, config: dict) -> list:
             e["ticker"] == p["symbol"]                    # a short symbol, F or ON, is also a word
             or len(p["symbol"]) > 2 and names_it.search(f"{e['thesis']} {e['evidence'] or ''}"))]
         if len(about) > FIRST_NOTES + LAST_NOTES:
-            about = about[:FIRST_NOTES] + about[-LAST_NOTES:]
+            dated = [e for e in about[FIRST_NOTES:-LAST_NOTES] if REPORT_DATE.match(f"{e['thesis']} {e['evidence'] or ''}")]
+            about = about[:FIRST_NOTES] + dated[:DATED_NOTES] + about[-LAST_NOTES:]
         found.update({e["id"]: e for e in about})
     return [found[i] for i in sorted(found)]
 
@@ -197,11 +215,13 @@ def check_material(db_path: str, config: dict, day: date, prices) -> tuple[str, 
     entries = [e for e in store.journal_entries(db_path, forum.day_start(config, day), linked) if e["agent"] in labels]
     named = [p["ticker"] for p in today if p["ticker"]] + [e["ticker"] for e in reversed(entries) if e["ticker"]]
     table = prices(db_path, config, day, list(dict.fromkeys(["SPY", "QQQ"] + named))[:forum.MAX_PRICED])
-    held = [p["symbol"] for p in ledger.open_positions(db_path) if p["agent"] in labels]
-    reports = earnings_dates(day, [t for t in dict.fromkeys(held + named) if t not in NO_EARNINGS | {"NONE"}][:forum.MAX_PRICED])
+    held = [p for p in ledger.open_positions(db_path) if p["agent"] in labels]
     books = "\n".join(forum.books(db_path, config))
     shown = {e["id"] for e in entries}
     notes = [e for e in notes_on_open_trades(db_path, config) if e["agent"] in labels and e["id"] not in shown]
+    exits = planned_exits(sorted(entries + notes, key=lambda e: e["id"]), held, labels)
+    companies = [t for t in dict.fromkeys([p["symbol"] for p in held] + named) if t not in NO_EARNINGS | {"NONE"}]
+    reports = earnings_dates(day, companies[:forum.MAX_PRICED], exits)
     rows = {f"J{e['id']}": e for e in entries + notes} | {f"P{p['id']}": p for p in talk}
     lines = {f"J{e['id']}": forum.entry_line(e, labels, 5000) for e in entries} | {
         f"J{e['id']}": forum.entry_line(e, labels, NOTE_CHARS) for e in notes} | {
