@@ -61,7 +61,7 @@ def _rule_bots(db_path: str, config: dict, tz, day: date) -> list[dict]:
             "vs_spy_pts": _vs_spy(bot["return_pct"], bot.get("spy_pct")),
             "day_pnl": payloads._num(_closed_on(rows, tz, day)),
             "trades": bot["trades"], "win_rate_pct": bot["win_rate_pct"],
-            "open": len(bot["open"]), "since": bot["since"], "paused": False,
+            "open": len(bot["open"]), "since": bot["since"], "paused": bot.get("enabled") is False,
             "trend": trends.return_line(rows, bot["starting_balance"], bot["return_pct"], config, day),
         })
     return out

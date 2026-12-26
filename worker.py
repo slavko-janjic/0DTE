@@ -26,6 +26,7 @@ from config import (
     poll_interval_seconds,
 )
 from data import market_data
+from paper_trading import autopilot_copy
 from paper_trading.engine import (
     AUTO_CLOSE_REASONS, AUTO_FORCE_REASONS, buy as buy_position, calculate_contracts,
     close as close_position, evaluate_exit, explain_auto_decision, session_start_equity,
@@ -597,9 +598,11 @@ def expiry_settlement_price(config: dict, db_path: str, ticker: str, option_type
     the bell for the final poll). 0.0 when no spot was recorded that day."""
     session_open, session_close = session_bounds(config, date.fromisoformat(expiration))
     utc = ZoneInfo("UTC")
-    spot = storage.get_final_spot(
-        db_path, ticker, session_open.astimezone(utc).isoformat(),
-        (session_close + timedelta(minutes=5)).astimezone(utc).isoformat())
+    window = (session_open.astimezone(utc).isoformat(),
+              (session_close + timedelta(minutes=5)).astimezone(utc).isoformat())
+    spot = storage.get_final_spot(db_path, ticker, *window)
+    if spot is None:
+        spot = storage.get_final_quote_spot(db_path, ticker, *window)
     return settlement_price(option_type, strike, spot)
 
 
@@ -914,7 +917,7 @@ def manage_untracked_shadow_positions(config: dict, db_path: str) -> None:
     from config['tickers'] while they were open) - priced from its own chain,
     by the same rules, until they close. Never opens anything there. Without
     this they'd sit 'open' forever, since nothing polls that ticker any more."""
-    tracked = set(config["tickers"])
+    tracked = set(config["tickers"]) | {c["ticker"] for c in autopilot_copy.copies(config)}
     for ticker in sorted({row["ticker"] for row in storage.get_open_shadow_positions(db_path)}
                          - tracked):
         try:
@@ -924,6 +927,105 @@ def manage_untracked_shadow_positions(config: dict, db_path: str) -> None:
                                       SimpleNamespace(composite_score=None), None, entries=False)
         except Exception as exc:
             print(f"[{ticker}] untracked shadow exits failed: {exc}")
+
+
+def settle_autopilot_copies(config: dict, db_path: str) -> None:
+    """Closes a copy's trade that outlived its session, at its settlement value."""
+    for copy in autopilot_copy.copies(config):
+        try:
+            for row in storage.get_strategy_shadow_positions(db_path, copy["name"]):
+                if row["status"] != "open" or not is_expired(config, row["expiration"]):
+                    continue
+                price = expiry_settlement_price(config, db_path, row["ticker"], row["option_type"],
+                                                row["strike"], row["expiration"])
+                storage.close_shadow_position(db_path, row["id"], price, "expired", config.get("costs"))
+                print(f"[{row['ticker']}] COPY {copy['name']}: position {row['id']} expired @ ${price:.2f}")
+        except Exception as exc:
+            print(f"autopilot copy {copy['name']}: settlement failed: {exc}")
+
+
+def run_autopilot_copies(candidates: list, config: dict, db_path: str) -> None:
+    """The autopilot copies' cycle, after the autopilot has acted. A failure here
+    is logged and never reaches the autopilot or the lab."""
+    settle_autopilot_copies(config, db_path)
+    signals = {ticker: signal for ticker, signal, _chain in candidates}
+    for copy in autopilot_copy.copies(config):
+        try:
+            _run_autopilot_copy(copy, signals.get(copy["signal_from"]), config, db_path)
+        except Exception as exc:
+            print(f"autopilot copy {copy['name']} failed: {exc}")
+
+
+def _run_autopilot_copy(copy: dict, signal, config: dict, db_path: str) -> None:
+    if not is_market_open(config):
+        return
+    name, ticker = copy["name"], copy["ticker"]
+    tz = ZoneInfo(config["market_hours"].get("timezone", "America/New_York"))
+    now = datetime.now(tz)
+    since_open, to_close = minutes_since_market_open(config), minutes_to_market_close(config)
+    rows = storage.get_strategy_shadow_positions(db_path, name)
+    if not autopilot_copy.wants_chain(rows, config, copy, since_open, now, tz):
+        return
+    chain = market_data.get_option_chain(ticker)
+    if chain is None:
+        print(f"[{ticker}] COPY {name}: no option chain this cycle")
+        return
+    same_day = chain.expiration == now.date().isoformat()
+    if same_day:            # the web API reads these: a fresh one means it can trade today
+        record_quote_snapshot(ticker, config, db_path, chain)
+
+    for row in rows:
+        if row["status"] != "open":
+            continue
+        price = market_data.find_contract_price(chain, row["option_type"], row["strike"], row["expiration"])
+        if price is None:
+            continue
+        storage.update_shadow_price(db_path, row["id"], price)
+        held = autopilot_copy.position(row, config, copy)
+        held.max_price = max(held.max_price or price, price)
+        reason = evaluate_exit(held, price, None, to_close, config["exit_rules"])
+        if reason not in AUTO_CLOSE_REASONS | AUTO_FORCE_REASONS:
+            reason = "catalyst" if _catalyst_imminent(config) else None
+        if reason:
+            pnl = storage.close_shadow_position(db_path, row["id"], price, reason, config.get("costs"),
+                                                exit_context(chain, row, since_open))
+            if pnl is not None:
+                print(f"[{ticker}] COPY {name}: closed {row['id']} {reason} @ ${price:.2f} (P&L ${pnl:+,.2f})")
+
+    if signal is None:
+        return
+    contract, entry_price = _atm_entry(chain, signal.direction)
+    catalysts = day_setup_mod.catalysts_for_date(config.get("market_catalysts", []), now.date(), tz.key)
+    intent = autopilot_copy.decide(
+        copy, config, storage.get_strategy_shadow_positions(db_path, name),
+        direction=signal.direction, confidence_pct=_gate(signal),
+        gamma_regime=storage.get_latest_signal(db_path, copy["signal_from"])["gamma_regime"],
+        minutes_since_open=since_open, minutes_to_close=to_close,
+        minutes_to_catalyst=day_setup_mod.minutes_to_next_catalyst(catalysts, now, tz.key), now=now, tz=tz,
+        enabled=storage.get_bot_enabled(db_path, name),
+        stand_down=(day_setup_mod.calendar_blocker(config, now.date())
+                    or (None if same_day else f"no {ticker} options expire today")),
+        entry_price=entry_price)
+    if not intent.would_enter:
+        print(f"[{ticker}] COPY {name}: {intent.lean or 'neutral'} {intent.confidence_pct:.0f}% ({intent.blocker})")
+        return
+    if contract is None or entry_price is None:
+        print(f"[{ticker}] COPY {name} would enter, but there's no usable ATM {intent.lean} quote this cycle")
+        return
+    cash = agent_book(storage.get_strategy_shadow_positions(db_path, name), copy["starting_balance"],
+                      now.date(), tz)["cash"]
+    contracts = calculate_contracts(cash, autopilot_copy.rules(config, copy).get("risk_per_trade_pct", 5), entry_price)
+    if contracts <= 0:
+        return
+    bid, ask, _mid, spread_pct = market_data.contract_quote(contract, raw=True)
+    sid = storage.open_shadow_position(
+        db_path, name, ticker, intent.lean, float(contract["strike"]), chain.expiration, entry_price,
+        {"signal_from": copy["signal_from"], "direction": signal.direction,
+         "confidence_pct": _gate(signal), "composite_score": signal.composite_score,
+         "minutes_since_open": round(since_open, 1), "bid": bid, "ask": ask, "spread_pct": spread_pct,
+         **entry_context(config, ticker, chain, contract, intent.lean, now.date())},
+        contracts=contracts)
+    print(f"[{ticker}] COPY {name}: opened {sid} {contracts}x {intent.lean} {contract['strike']:g} @ ${entry_price:.2f}")
 
 
 def share_clock(config: dict, now: datetime | None = None) -> shares_bot.Clock:
@@ -977,6 +1079,7 @@ def run_once(config: dict, db_path: str) -> None:
             candidates.append((ticker, signal, chain))
     maybe_auto_enter_best(candidates, config, db_path)
     manage_untracked_shadow_positions(config, db_path)
+    run_autopilot_copies(candidates, config, db_path)
 
 
 def run_premarket_setup(config: dict, db_path: str) -> None:
@@ -1168,6 +1271,7 @@ def run_loop(config: dict, db_path: str) -> None:
                 settle_expired_positions(config, db_path)
             except Exception as exc:
                 print(f"expiry settlement failed: {exc}")
+            settle_autopilot_copies(config, db_path)
             # self-calibration - once per completed session, via last_run_date
             try:
                 run_daily_calibration(config, db_path)

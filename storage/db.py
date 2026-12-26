@@ -84,6 +84,13 @@ CREATE TABLE IF NOT EXISTS autopilot_settings (
     updated_at TEXT NOT NULL
 );
 
+-- The on/off switch of an autopilot copy. No row = on.
+CREATE TABLE IF NOT EXISTS bot_switches (
+    name TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS calibration_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     enabled INTEGER NOT NULL,
@@ -509,6 +516,21 @@ def ensure_autopilot(db_path: str | Path, default_enabled: bool = False) -> None
                    VALUES (1, ?, ?, ?)""",
                 (int(default_enabled), "continuous" if default_enabled else "off", _now()),
             )
+
+
+def get_bot_enabled(db_path: str | Path, name: str) -> bool:
+    with connect(db_path) as conn:
+        row = conn.execute("SELECT enabled FROM bot_switches WHERE name = ?", (name,)).fetchone()
+        return True if row is None else bool(row["enabled"])
+
+
+def set_bot_enabled(db_path: str | Path, name: str, enabled: bool) -> None:
+    with connect(db_path) as conn:
+        conn.execute(
+            """INSERT INTO bot_switches (name, enabled, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(name) DO UPDATE SET enabled = excluded.enabled,
+                                               updated_at = excluded.updated_at""",
+            (name, int(enabled), _now()))
 
 
 def get_autopilot_state(db_path: str | Path) -> tuple[str, str | None]:
@@ -1214,6 +1236,17 @@ def close_position(
                 (pos["cost_basis"] + pnl, _now()),
             )
         return pnl
+
+
+def get_final_quote_spot(db_path: str | Path, ticker: str, start_iso: str, end_iso: str) -> float | None:
+    """The same from the option quote log, for a ticker that has no signals of its
+    own (an autopilot copy's)."""
+    with connect(db_path) as conn:
+        row = conn.execute(
+            """SELECT spot FROM quote_snapshots
+               WHERE ticker = ? AND timestamp >= ? AND timestamp <= ? AND spot IS NOT NULL
+               ORDER BY timestamp DESC LIMIT 1""", (ticker, start_iso, end_iso)).fetchone()
+        return row["spot"] if row is not None else None
 
 
 def get_final_spot(db_path: str | Path, ticker: str, start_iso: str, end_iso: str) -> float | None:
