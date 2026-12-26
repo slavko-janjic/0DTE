@@ -20,6 +20,7 @@ from paper_trading.engine import (
     calculate_pnl, daily_realized_pnl, explain_auto_decision, month_calendar_cells,
     session_start_equity, summarize_pnl, trade_events,
 )
+from paper_trading import autopilot_copy
 from paper_trading.shadow import agent_book, strategy_edge, strategy_scorecard
 from signals import day_setup as day_setup_mod
 from storage import db as storage
@@ -236,6 +237,40 @@ def _loss_limit_base(db_path: str, open_rows, closed_rows, now: datetime, tz: Zo
     """What the daily loss limit is a % of - the account's equity at today's
     open (engine.session_start_equity), exactly as the worker computes it."""
     return session_start_equity(storage.get_balance(db_path), open_rows, closed_rows, now, tz.key)
+
+
+def copy_intents(db_path: str, config: dict, now: datetime | None = None) -> list[dict]:
+    """What each autopilot copy would do right now, from the same decide() the
+    worker calls. The worker logs a copy's option quotes only on a day its options
+    expire, so no fresh quote means it can't trade: never "ready" on a guess."""
+    tz = _tz(config)
+    now = now or datetime.now(tz)
+    clock = market_clock(config, now)
+    if not clock["open"]:
+        return []
+    fresh_for = timedelta(seconds=max(3 * storage.get_poll_interval_seconds(db_path), MIN_SIGNAL_FRESH_SECONDS))
+    catalysts = day_setup_mod.catalysts_for_date(config.get("market_catalysts", []), now.date(), tz.key)
+    out = []
+    for copy in autopilot_copy.copies(config):
+        snap = storage.get_latest_signal(db_path, copy["signal_from"])
+        quote = storage.get_latest_quote(db_path, copy["ticker"])
+        if snap is None or quote is None or not quote["ask"] or any(
+                now - datetime.fromisoformat(r["timestamp"]) > fresh_for for r in (snap, quote)):
+            continue
+        intent = autopilot_copy.decide(
+            copy, config, storage.get_strategy_shadow_positions(db_path, copy["name"]),
+            direction=snap["direction"],
+            confidence_pct=gate_confidence_for(config, snap["confidence"],
+                                               storage.get_confidence_bands(db_path, copy["signal_from"])) or 0.0,
+            gamma_regime=snap["gamma_regime"], minutes_since_open=clock["minutes_since_open"],
+            minutes_to_close=clock["minutes_to_close"],
+            minutes_to_catalyst=day_setup_mod.minutes_to_next_catalyst(catalysts, now, tz.key),
+            now=now, tz=tz, enabled=storage.get_bot_enabled(db_path, copy["name"]),
+            stand_down=day_setup_mod.calendar_blocker(config, now.date()), entry_price=quote["ask"])
+        out.append({"name": copy["name"], "label": copy.get("label", copy["name"]), "ticker": copy["ticker"],
+                    "lean": intent.lean, "confidence_pct": _num(intent.confidence_pct),
+                    "would_enter": intent.would_enter, "blocker": intent.blocker})
+    return out
 
 
 def overview(db_path: str, config: dict) -> dict:
@@ -1060,6 +1095,8 @@ def agents_payload(db_path: str, config: dict) -> dict:
             "follows": " + ".join(agent["follows"]) if isinstance(agent.get("follows"), list)
                        else agent.get("follows"),
             "about": agent.get("about"),
+            # only an autopilot copy has a switch of its own
+            "enabled": storage.get_bot_enabled(db_path, name) if agent.get("copy_of") else None,
             "starting_balance": start,
             "equity": _num(equity),
             "cash": _num(book["cash"]),

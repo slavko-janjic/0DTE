@@ -274,6 +274,11 @@ def post_autopilot_mode(request: ModeRequest) -> dict:
     return payloads.autopilot_payload(db_path, config)
 
 
+@app.post("/api/bots/{name}/enabled")
+def post_bot_enabled(name: str, request: EnabledRequest) -> dict:
+    return _ok_or_400(live.set_bot_enabled(db_path, config, name, request.enabled))
+
+
 @app.post("/api/wallet/balance")
 def post_balance(request: BalanceRequest) -> dict:
     _ok_or_400(live.set_balance(db_path, request.balance))

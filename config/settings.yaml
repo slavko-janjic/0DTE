@@ -322,6 +322,21 @@ agents:
     risk_per_trade_pct: 5
     daily_loss_limit_pct: 10
 
+  # A copy of the real autopilot on TQQQ (Pho's request, 2026-12-26): the same QQQ
+  # signal, gate, window and exits (`autopilot`, `exit_rules`), buying TQQQ's
+  # same-day options with its own $5,000. TQQQ lists Mon/Wed/Fri expiries only, so
+  # it sits out the other days. The recorded spreads were about ten times QQQ's
+  # (docs/superpowers/specs/2026-12-26-tqqq-autopilot-design.md).
+  - name: autopilot_tqqq
+    label: TQQQ autopilot
+    copy_of: autopilot
+    ticker: TQQQ
+    signal_from: QQQ
+    about: "A copy of the autopilot that buys TQQQ same-day options when the autopilot's QQQ signal says so. Sits out days without a TQQQ expiry."
+    starting_balance: 5000
+    risk_per_trade_pct: 5
+    daily_loss_limit_pct: 10
+
 # Paper shares bot (added 2026-12-23): the all-day trend rule that came out
 # PROMISING on 11 years of share prices (SIGNAL_RESEARCH.md, "All-day trend bot").
 # The rule itself is fixed in analytics/all_day_shares.py and not tuned here. Its

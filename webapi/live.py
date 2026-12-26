@@ -19,7 +19,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from data import market_data
-from paper_trading import engine
+from paper_trading import autopilot_copy, engine
 from paper_trading.models import Position
 from storage import db as storage
 from webapi import payloads
@@ -290,6 +290,15 @@ def clear_history(db_path: str) -> dict:
 
 
 # --- tuning: self-calibration + per-ticker weights ------------------------
+
+def set_bot_enabled(db_path: str, config: dict, name: str, enabled: bool) -> dict:
+    """An autopilot copy's own switch. Off means no new trades; one it already
+    holds is still managed to its exit. The autopilot's switch is untouched."""
+    if name not in {c["name"] for c in autopilot_copy.copies(config)}:
+        return {"ok": False, "message": f"{name} has no switch of its own"}
+    storage.set_bot_enabled(db_path, name, bool(enabled))
+    return {"ok": True, "enabled": storage.get_bot_enabled(db_path, name)}
+
 
 def set_calibration_enabled(db_path: str, enabled: bool) -> dict:
     """The nightly self-calibration pass runs in the worker; this is just its

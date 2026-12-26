@@ -13,5 +13,5 @@ def test_exactly_the_agreed_strategies_are_retired_in_place():
 
 def test_no_agent_follows_a_retired_strategy():
     for agent in load_settings()["agents"]:
-        follows = agent["follows"]
+        follows = agent.get("follows") or []       # an autopilot copy follows none
         assert not RETIRED & set(follows if isinstance(follows, list) else [follows])
