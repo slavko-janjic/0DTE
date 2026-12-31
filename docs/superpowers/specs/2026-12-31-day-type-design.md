@@ -102,3 +102,45 @@ from 2016; the setups on days that really turned out trend or chop from 10:00 on
 ## Not in scope
 
 The 200 SMA idea, other lengths, stops or thresholds. Nothing live changes.
+
+# Addition: the size of the move (also written before any result was computed)
+
+Asked for by the owner on 2026-12-31 while the data was being prepared.
+
+## 3. Can we predict the day's range better than option prices?
+
+Outcome: log of the range (high - low, % of price) from the moment to 16:00.
+Moments 09:35, 10:00, 10:30. Days with option prices only (2024-02-16 ..
+2026-12-09).
+
+- **Options**: log range = a + b x log(at-the-money straddle / price), the straddle
+  being the call's plus the put's VWAP in that minute (first bar within 5). Fitted
+  on earlier days only, refitted monthly, so a steady over- or underpricing is
+  corrected and is not counted as a win for us.
+- **Ours**: ridge regression (penalty 1) on the inputs of part 1 for that moment
+  plus the window's own 20-day median range, trained on all earlier years since 2016.
+  09:35 uses the 09:30 inputs.
+- **Both**: log range on both forecasts, fitted like Options.
+
+Scored from the 251st option day on. 6 tests (ours against options, both against
+options, at 3 moments): BETTER = lower squared error with t >= 2.39 over days (SPY
+and QQQ averaged per day) and lower in 2025 and in 2026.
+
+Descriptive: buying the straddle and selling at 15:30, after costs, on the third of
+scored days where Both exceeds Options most, against all scored days.
+
+## 4. Does sizing by that forecast cut drawdowns?
+
+Ours at the latest moment before entry (10:00 or 10:30), divided by the window's
+20-day median range = r. **Wild = r >= 1.25.** On wild days: 0.7 of the usual size
+and a stop at -50% instead of -35% (the same money at risk). Other days unchanged.
+
+- **Main test**: the Morning 10:30 rule (trail30) replayed on real option prices,
+  2024-02-16 .. 2026-12-09, today's exits, equal premium per trade. Deepest drawdown of
+  the running total, at the SAME average size (otherwise trading smaller wins by itself).
+  HELPS = drawdown smaller in at least 95% of 2,000 paired resamples of 5-day blocks,
+  and the mean return per unit of premium not lower.
+  Shown apart: size only, stop only.
+- **The bots' own closed trades** (autopilot, Morning 10:30, and Morning that skips
+  quiet premarkets): size only on the recorded results, same average size. Descriptive.
+  Fewer than 30 wild-day trades = too few to conclude anything.
