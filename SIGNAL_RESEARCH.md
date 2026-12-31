@@ -981,3 +981,154 @@ SPY and QQQ shares, 2016-01-25 .. 2026-12-04, 2732 days (645 after publication).
 
 Net by year, summed (%): 2016 -5.9, 2017 -2.5, 2018 +22.4, 2019 -2.2, 2020 +1.6,
 2021 +5.7, 2022 +11.0, 2023 +8.7, 2024 +4.7, 2025 +0.3, 2026 +2.1.
+
+# Day type, two Reddit setups and move size - 2026-12-31
+
+Question: can we tell a trending day from a choppy one in time, do an 8 EMA pullback
+(trend days) and a VWAP rejection (choppy days) make money on same-day SPY/QQQ options,
+and is a forecast of the day's range worth anything? Rules fixed and committed before
+any result: `docs/superpowers/specs/2026-12-31-day-type-design.md`. Code:
+`analytics/day_type_prep.py`, `analytics/day_type.py`. Shares 2016 .. 2026-12-09, real
+option prices 2024-02-16 .. 2026-12-09.
+
+## Verdict
+
+- **Trend or chop: NO at 09:30, 10:00 and 10:30.** AUC 0.52 (0.50 is a coin), and worse
+  probabilities than always quoting the average rate. About 35% of days trend; the third
+  rated likeliest to trend did so 36-38% of the time.
+- **Size of the day: USEFUL.** AUC 0.76-0.77. But option prices already know it: our
+  forecast alone is no better than the straddle's (worse at 09:35). Adding it to the
+  straddle cuts the error by about 1% (passes at 10:00 only, t 2.84).
+- **The setups: 11 of 12 versions NO, none PASSES.** Unfiltered, all six lose after costs.
+  The poster's whole playbook with our estimate: -2.3% (ride) to -3.7% (2R) a trade.
+- **One lead, not proof**: the 10-minute EMA pullback, held until a bar closes across the
+  EMA, only when the estimate leans trend: +2.5% a trade net (t 0.65), +6.7% over the coin
+  (t 2.28; PASS needed 3.06). Checked after the fact: without its best 5 of 344 days it
+  loses 3.0% a trade, and at three times the spread it loses. In share prices the kept
+  trades beat the skipped ones in 2018-20, 2021-23 and 2024-26. It is the best of 12 tests,
+  sitting on an estimate that barely predicts the day type.
+- **Sizing by the forecast (0.7 size, stop -50% on wild days): NO.** On 1,390 replayed
+  Morning 10:30 trades at the same average size the deepest drawdown grew from 31.0 to 38.7
+  premiums, because of the wider stop; smaller size alone made no difference (30.6). Trades
+  on wild days were not more volatile in % of premium (sd 44 against 46): the option
+  price already scales with the expected move. The bots' own trades are too few.
+
+Descriptive: the app's dealer-gamma label did not separate trend days either (34% on
+negative, 39% on positive gamma; 53 and 44 days since July).
+
+## Full tables
+
+### Estimates
+
+| Moment | Outcome | Days | Base rate | AUC | t | 2018-20 | 2021-23 | 2024-26 | Brier vs base | Bottom third | Top third | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 09:30 | trend | 2229 | 36.7% | 0.519 | +1.71 | 0.514 | 0.535 | 0.533 | -0.28% | 34.3% | 38.2% | NO |
+| 10:00 | trend | 2229 | 35.0% | 0.517 | +1.56 | 0.522 | 0.526 | 0.519 | -1.13% | 33.1% | 35.5% | NO |
+| 10:30 | trend | 2229 | 35.4% | 0.524 | +2.15 | 0.530 | 0.504 | 0.543 | -0.97% | 32.6% | 36.5% | NO |
+| 09:30 | size | 2229 | 49.0% | 0.761 | +29.26 | 0.786 | 0.750 | 0.745 | +20.92% | 24.3% | 76.4% | USEFUL |
+| 10:00 | size | 2229 | 49.5% | 0.770 | +30.34 | 0.802 | 0.733 | 0.768 | +22.36% | 23.6% | 77.2% | USEFUL |
+| 10:30 | size | 2229 | 49.0% | 0.773 | +30.67 | 0.794 | 0.749 | 0.774 | +22.95% | 23.6% | 78.6% | USEFUL |
+
+Same as yesterday:
+- 09:30: after a trend day 33.3% trend, after a choppy day 38.7%. Right with a yes/no call at 50%: 62.9%; always saying chop: 63.3%.
+- 10:00: after a trend day 31.9% trend, after a choppy day 36.8%. Right with a yes/no call at 50%: 64.2%; always saying chop: 65.0%.
+- 10:30: after a trend day 31.9% trend, after a choppy day 37.4%. Right with a yes/no call at 50%: 63.8%; always saying chop: 64.6%.
+
+Dealer gamma just before 10:00, against the rest of the day:
+- negative: 85 ticker-days, 53 days, trend 34.1%, range 1.40x normal
+- neutral: 32 ticker-days, 24 days, trend 15.6%, range 1.06x normal
+- positive: 69 ticker-days, 44 days, trend 39.1%, range 1.18x normal
+
+### Money tests (% of premium, real option prices)
+
+| Setup | Exit | Days used | Trades | Traded days | Net a trade | t | Excess over coin | t | 2024 | 2025 | 2026 | Net, 3x spread | Net, no spread | Wins | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| EMA5 | 2R | all | 2240 | 673 | -5.82% | -4.91 | -0.30% | -0.28 | +1.82 | +0.35 | -2.94 | -8.55% | -4.42% | 36% | **NO** |
+| EMA5 | 2R | filtered | 1179 | 416 | -3.38% | -1.96 | +1.85% | +1.22 | +5.24 | +0.63 | +0.14 | -6.11% | -1.98% | 39% | **NO** |
+| EMA5 | ride | all | 2079 | 673 | -2.25% | -1.14 | +1.68% | +1.20 | +4.78 | +0.90 | -0.39 | -5.05% | -0.81% | 23% | **NO** |
+| EMA5 | ride | filtered | 1080 | 415 | -2.10% | -0.82 | +2.03% | +1.10 | +5.00 | -0.57 | +2.18 | -4.84% | -0.68% | 24% | **NO** |
+| EMA10 | 2R | all | 1251 | 589 | -6.43% | -2.95 | -0.06% | -0.03 | -1.09 | +1.91 | -1.14 | -9.30% | -4.94% | 35% | **NO** |
+| EMA10 | 2R | filtered | 675 | 344 | -0.47% | -0.14 | +4.52% | +1.71 | +1.60 | +8.91 | +2.56 | -3.33% | +1.01% | 39% | **NO** |
+| EMA10 | ride | all | 1167 | 588 | -5.35% | -2.13 | +0.72% | +0.37 | +2.41 | -2.81 | +2.80 | -8.21% | -3.88% | 24% | **NO** |
+| EMA10 | ride | filtered | 615 | 344 | +2.53% | +0.65 | +6.65% | +2.28 | +6.58 | +6.02 | +7.36 | -0.34% | +4.01% | 27% | **PROMISING** |
+| VWAP | 2R | all | 1191 | 541 | -5.26% | -3.41 | -1.01% | -0.72 | +3.18 | -0.15 | -6.20 | -7.80% | -3.96% | 35% | **NO** |
+| VWAP | 2R | filtered | 594 | 302 | -4.33% | -2.03 | +0.48% | +0.26 | +8.82 | -0.66 | -7.14 | -6.98% | -2.98% | 34% | **NO** |
+| VWAP | ride | all | 1102 | 541 | -0.62% | -0.19 | +2.57% | +1.10 | +4.01 | +6.33 | -3.08 | -3.19% | +0.70% | 16% | **NO** |
+| VWAP | ride | filtered | 548 | 301 | +0.49% | +0.11 | +4.52% | +1.44 | +5.42 | +7.12 | +0.71 | -2.18% | +1.86% | 17% | **NO** |
+
+Entries skipped for lack of an option print: 29.
+
+### Does the estimate help?
+
+| Setup | Exit | Kept | Skipped | Difference | t | Helps? |
+|---|---|---|---|---|---|---|
+| EMA5 | 2R | -3.38% | -7.88% | +4.50 | +1.92 | no |
+| EMA5 | ride | -2.10% | -3.70% | +1.61 | +0.46 | no |
+| EMA10 | 2R | -0.47% | -12.01% | +11.54 | +2.84 | YES |
+| EMA10 | ride | +2.53% | -11.80% | +14.34 | +3.08 | YES |
+| VWAP | 2R | -4.33% | -6.92% | +2.58 | +0.88 | no |
+| VWAP | ride | +0.49% | -3.71% | +4.20 | +0.70 | no |
+
+### If the day type were known in advance (not tradable)
+
+| Setup | Exit | Net on days that really matched | On the others |
+|---|---|---|---|
+| EMA5 | 2R | +2.82% | -9.71% |
+| EMA5 | ride | +9.93% | -7.59% |
+| EMA10 | 2R | +8.70% | -13.78% |
+| EMA10 | ride | +14.50% | -14.70% |
+| VWAP | 2R | -8.74% | +3.60% |
+| VWAP | ride | -16.74% | +41.73% |
+
+### The same trades in share price, before costs
+
+| Setup | Exit | 2016-26 bp a trade | t | 2024-26 | Matching estimate 2018-26 | t | Other days | Matching day type, known afterwards | Other |
+|---|---|---|---|---|---|---|---|---|---|
+| EMA5 | 2R | -0.57 | -2.03 | -0.19 | -0.06 | -0.14 | -0.81 | +3.27 | -2.68 |
+| EMA5 | ride | +0.67 | +1.66 | +1.30 | +0.88 | +1.32 | +0.32 | +4.46 | -1.36 |
+| EMA10 | 2R | -0.20 | -0.43 | +0.85 | +0.84 | +1.08 | -1.17 | +5.41 | -3.37 |
+| EMA10 | ride | +0.70 | +1.33 | +0.59 | +2.34 | +2.66 | -0.78 | +8.00 | -3.64 |
+| VWAP | 2R | -0.74 | -1.98 | -0.47 | -0.73 | -1.31 | -1.27 | -2.46 | +2.34 |
+| VWAP | ride | +1.53 | +2.44 | +0.59 | +1.31 | +1.31 | +1.67 | -3.65 | +13.72 |
+
+### The whole playbook (EMA5 on trend-likely, VWAP on chop-likely)
+
+- 2R: 1773 trades on 623 days, net -3.68% a trade (t -2.75), excess +1.28% (t +1.08)
+- ride: 1628 trades on 620 days, net -2.28% a trade (t -1.03), excess +2.43% (t +1.51)
+
+### Range forecasts
+
+Error = root mean squared error of the log range; r = correlation with the real range.
+
+| Moment | Days | Error: options | Ours | Both | Ours vs options t | Verdict | Both vs options t | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| 09:35 | 446 | 0.368 (r 0.76) | 0.391 (r 0.72) | 0.367 (r 0.76) | -3.18 (-0.0165, -0.0193) | WORSE | +1.38 (+0.0021, +0.0006) | no difference shown |
+| 10:00 | 445 | 0.380 (r 0.76) | 0.389 (r 0.74) | 0.375 (r 0.76) | -1.27 (-0.0087, -0.0064) | no difference shown | +2.84 (+0.0032, +0.0036) | BETTER |
+| 10:30 | 447 | 0.392 (r 0.75) | 0.410 (r 0.73) | 0.388 (r 0.76) | -2.16 (-0.0143, -0.0145) | no difference shown | +2.18 (+0.0034, +0.0024) | no difference shown |
+
+Buying the straddle, sold 15:30, after costs:
+
+| Moment | All days | Forecast most above options (third) | t | Range that day vs options' forecast |
+|---|---|---|---|---|
+| 09:35 | -1.47% | +4.87% | +0.82 | 1.08x |
+| 10:00 | -3.61% | +9.64% | +1.43 | 1.12x |
+| 10:30 | -3.58% | +8.75% | +1.19 | 1.10x |
+
+### Sizing
+
+Morning 10:30 rule: 1390 trades on 697 days, 315 of them on wild days. Mean return, wild days -0.30% (sd 44.2), others -1.26% (sd 45.6).
+
+| Version (same average size) | Mean a trade | Deepest drawdown (in full-size premiums) | Smaller drawdown in resamples | Verdict |
+|---|---|---|---|---|
+| Today | -1.04% | 31.0 | - | - |
+| Smaller and wider stop (main test) | -1.50% | 38.7 | 7% | NO |
+| Smaller only | -1.10% | 30.6 | 35% | - |
+| Wider stop only | -1.57% | 42.0 | 7% | - |
+
+The bots' own closed trades, smaller on wild days, same average size:
+
+| Bot | Trades | First | On wild days | Today: mean, drawdown | Sized: mean, drawdown | Enough? |
+|---|---|---|---|---|---|---|
+| Autopilot | 36 of 44 | 2026-09-23 | 5 | +4.37%, 1.7 | +4.97%, 1.7 | too few |
+| Morning 10:30 | 94 of 98 | 2026-10-21 | 31 | +1.29%, 4.8 | +1.80%, 4.5 | yes |
+| Morning, skips quiet premarkets | 61 of 63 | 2026-10-30 | 27 | -2.98%, 5.4 | -3.42%, 5.5 | too few |
