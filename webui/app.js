@@ -1413,7 +1413,10 @@
       });
       return '<tr><td class="main"><b>' + A.escapeHtml(agent.label) + '</b>' +
           (agent.about ? '<div class="sub about">' + A.escapeHtml(agent.about) + '</div>' : '') +
-          (open.length ? '<div class="sub"><b>' + A.escapeHtml(open.join(' · ')) + '</b></div>' : '') + '</td>' +
+          (open.length ? '<div class="sub"><b>' + A.escapeHtml(open.join(' · ')) + '</b></div>' : '') +
+          (typeof agent.enabled === 'boolean' ? '<div class="sub"><button type="button" class="btn small' + (agent.enabled ? '' : ' ghost') +
+            '" data-bot="' + A.escapeHtml(agent.name) + '" data-on="' + (agent.enabled ? '1' : '0') + '" aria-pressed="' + agent.enabled +
+            '">New trades: ' + (agent.enabled ? 'on' : 'off') + '</button></div>' : '') + '</td>' +
         cell(agent.return_pct, function (v) { return A.signedPct(v, 1); }, true, 'Return', 'key') +
         cell(A.isNum(agent.spy_pct) ? agent.return_pct - agent.spy_pct : null, points, false, 'vs SPY') +
         cell(agent.today, A.signedMoney, false, 'Today') +
@@ -2003,6 +2006,20 @@
         loadOverview();
         toast('Autopilot: ' + A.escapeHtml(button.textContent), 'good');
       }).catch(function (error) { toast(A.escapeHtml(error.message), 'bad'); });
+    });
+
+    $('ap-agents').addEventListener('click', function (event) {
+      var button = event.target.closest('button[data-bot]');
+      if (!button) { return; }
+      var on = button.dataset.on !== '1';
+      button.disabled = true;
+      A.post('/api/bots/' + encodeURIComponent(button.dataset.bot) + '/enabled', { enabled: on }).then(function () {
+        loadAutopilot();
+        toast('New trades: ' + (on ? 'on' : 'off'), 'good');
+      }).catch(function (error) {
+        toast(A.escapeHtml(error.message), 'bad');
+        button.disabled = false;
+      });
     });
 
     $('cal-prev').addEventListener('click', function () { shiftMonth(-1); });

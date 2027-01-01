@@ -24,6 +24,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 
+from paper_trading import autopilot_copy
 from storage import db as storage
 from webapi import payloads
 from worker import _in_premarket_window, is_market_open
@@ -220,8 +221,13 @@ def alert_state(db_path: str, config: dict) -> dict:
                            "strike": row["strike"], "strategy": row["strategy"]}
                for row in storage.get_open_shadow_positions(db_path)
                if row["strategy"] in family}
+    labels = {c["name"]: c.get("label", c["name"]) for c in autopilot_copy.copies(config)}
+    copies = {intent["name"]: intent for intent in payloads.copy_intents(db_path, config) if intent["would_enter"]}
+    copy_open = {row["id"]: {"label": labels[row["strategy"]], "option_type": row["option_type"],
+                             "strike": row["strike"], "contracts": row["contracts"]}
+                 for row in storage.get_open_shadow_positions(db_path) if row["strategy"] in labels}
     return {"armed": armed, "open": opened, "worker": worker, "worker_age_seconds": age,
-            "morning": morning}
+            "morning": morning, "copies": copies, "copy_open": copy_open}
 
 
 def new_events(previous: dict, current: dict, config: dict) -> list[dict]:
@@ -250,6 +256,26 @@ def new_events(previous: dict, current: dict, config: dict) -> list[dict]:
                 "body": f"{row['option_type']} {row['strike']:g} just opened — copy now.",
                 "tag": f"opened-{position_id}",
                 "url": "/#trades",
+            })
+
+    # the autopilot copies: named, so they can't be taken for the autopilot's own
+    for name, intent in current.get("copies", {}).items():
+        if name not in previous.get("copies", {}):
+            events.append({
+                "title": f"{intent['label']} ARMED",
+                "body": f"would buy {intent['ticker']} {intent['lean']}s now ({intent['confidence_pct'] or 0:.0f}%), "
+                        f"+{target:.0f}% / {stop:.0f}%. Paper copy, not the autopilot.",
+                "tag": f"armed-{name}",
+                "url": "/#rulebots",
+            })
+    for position_id, row in current.get("copy_open", {}).items():
+        if position_id not in previous.get("copy_open", {}):
+            events.append({
+                "title": f"{row['label']} OPENED",
+                "body": f"{row['contracts']} × {row['option_type']} {row['strike']:g} just opened. "
+                        "Paper copy, not the autopilot.",
+                "tag": f"copy-opened-{position_id}",
+                "url": "/#rulebots",
             })
 
     # the lab's morning family entering: one alert per ticker and side per tick
