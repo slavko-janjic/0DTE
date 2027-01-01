@@ -500,8 +500,9 @@ def cmd_oos(config: dict, since: str, fetch: bool, push_result: bool = False) ->
     if fetch:
         keys = history.load_keys(Path(db).parent)
         for ticker in TICKERS:
+            # from last year on: in January the old year's file still has to be completed
             history.update_cache(cache, ticker, keys, date.today() - timedelta(days=1),
-                                 first_year=date.today().year)
+                                 first_year=date.today().year - 1)
         history.update_vix(cache)
     calibration = _load_calibration(cache)
     vix = history.load_vix(cache)

@@ -8,8 +8,8 @@ environment variables - never from the repo.
 
 Cache: <data dir>/history/{TICKER}_{YEAR}.csv.gz, regular-hours bars only,
 UTC ISO timestamps; premarket bars (04:00-09:30 ET) live apart, in
-history/premarket/, with the same layout. A finished year is fetched once; the current year is
-re-fetched whole on each update (a few requests). A year is written to a temp
+history/premarket/, with the same layout. A finished year is fetched once it is over, and
+then kept; the current year is re-fetched whole on each update (a few requests). A year is written to a temp
 file and renamed, so a failed fetch never leaves a partial year behind.
 
 Daily VIX (open/close) comes from Yahoo, which has decades of it for free.
@@ -18,7 +18,7 @@ import csv
 import gzip
 import json
 import os
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -142,16 +142,26 @@ def read_year(path: Path) -> list[tuple]:
                 for t, o, h, l, c, v in reader]
 
 
+def _year_complete(path: Path, year: int) -> bool:
+    """Does a finished year's file reach its last session? That is always the
+    year's last weekday: the NYSE has no holiday there. An empty file is a year
+    before the symbol was listed."""
+    last = date(year, 12, 31)
+    last -= timedelta(days=max(0, last.weekday() - 4))
+    rows = read_year(path)
+    return not rows or rows[-1][0].astimezone(ET).date() >= last
+
+
 def update_cache(cache: Path, symbol: str, keys: tuple[str, str], today: date,
                  first_year: int = FIRST_YEAR, http=requests, log=print,
                  keep=_regular_hours, adjustment: str = "all",
                  timeframe: str = "1Min") -> list[int]:
-    """Fetches every missing year, and the current year to date. Returns the
-    years written."""
+    """Fetches every missing year, every past year whose file stops before the
+    year's last session, and the current year to date. Returns the years written."""
     written = []
     for year in range(first_year, today.year + 1):
         path = year_file(cache, symbol, year)
-        if path.exists() and year < today.year:
+        if year < today.year and path.exists() and _year_complete(path, year):
             continue
         start = datetime(year, 1, 1, tzinfo=timezone.utc)
         end = (datetime(year + 1, 1, 1, tzinfo=timezone.utc) if year < today.year

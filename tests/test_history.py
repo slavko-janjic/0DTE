@@ -72,7 +72,7 @@ def test_a_failed_page_leaves_no_partial_year(tmp_path):
 
 
 def test_finished_years_are_fetched_once(tmp_path):
-    page = FakeResponse({"bars": [_bar("2024-03-11T13:30:00Z")], "next_page_token": None})
+    page = FakeResponse({"bars": [_bar("2024-12-31T14:30:00Z")], "next_page_token": None})
     http = FakeHttp([page, page, page])
     history.update_cache(tmp_path, "SPY", ("k", "s"), date(2025, 6, 1), first_year=2024,
                          http=http, log=lambda *_: None)
@@ -81,8 +81,73 @@ def test_finished_years_are_fetched_once(tmp_path):
                          http=http, log=lambda *_: None)
     assert len(http.calls) == 3                                   # only the current year again
     rows = history.load_bars(tmp_path, "SPY")
-    assert rows[0][0] == datetime(2024, 3, 11, 13, 30, tzinfo=timezone.utc)
+    assert rows[0][0] == datetime(2024, 12, 31, 14, 30, tzinfo=timezone.utc)
     assert rows[0][4] == 1.5
+
+
+def _year_end_page(*stamps):
+    return FakeResponse({"bars": [_bar(t) for t in stamps], "next_page_token": None})
+
+
+def test_a_year_file_that_stops_early_is_completed_after_new_year(tmp_path):
+    # 2026-12-05's run left 2026 ending on Dec 4; it was then taken for finished
+    history.write_year(history.year_file(tmp_path, "SPY", 2026),
+                       [(datetime(2026, 12, 4, 14, 30, tzinfo=timezone.utc), 1, 2, 0.5, 1.5, 10)])
+    http = FakeHttp([_year_end_page("2026-12-04T14:30:00Z", "2026-12-31T14:30:00Z"), _year_end_page()])
+    written = history.update_cache(tmp_path, "SPY", ("k", "s"), date(2027, 1, 31), first_year=2026,
+                                   http=http, log=lambda *_: None)
+    assert written == [2026, 2027]
+    assert http.calls[0]["end"].startswith("2027-01-01")
+    assert history.load_bars(tmp_path, "SPY")[-1][0].date() == date(2026, 12, 31)
+
+
+def test_a_year_ending_on_a_weekend_is_finished_on_its_last_friday(tmp_path):
+    history.write_year(history.year_file(tmp_path, "SPY", 2023),       # Dec 31, 2023 was a Sunday
+                       [(datetime(2023, 12, 29, 14, 30, tzinfo=timezone.utc), 1, 2, 0.5, 1.5, 10)])
+    http = FakeHttp([_year_end_page()])
+    assert history.update_cache(tmp_path, "SPY", ("k", "s"), date(2024, 6, 1), first_year=2023,
+                                http=http, log=lambda *_: None) == [2024]
+
+
+def test_an_empty_finished_year_is_not_fetched_again(tmp_path):
+    history.write_year(history.year_file(tmp_path, "XLC", 2016), [])   # not listed yet
+    http = FakeHttp([_year_end_page()])
+    assert history.update_cache(tmp_path, "XLC", ("k", "s"), date(2017, 6, 1), first_year=2016,
+                                http=http, log=lambda *_: None) == [2017]
+
+
+@pytest.mark.parametrize("today", [date(2027, 1, 1), date(2027, 2, 1)])
+def test_the_monthly_signal_check_still_updates_the_old_year(tmp_path, monkeypatch, today):
+    import research
+
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return today
+
+    class Fetched(Exception):
+        pass
+
+    def stop(cache):
+        raise Fetched
+
+    asked = []
+
+    def get(url, headers, params, timeout):
+        asked.append(params["start"][:4])
+        return _year_end_page("2026-12-30T14:30:00Z")
+
+    for ticker in research.TICKERS:
+        history.write_year(history.year_file(tmp_path, ticker, 2026),
+                           [(datetime(2026, 12, 4, 14, 30, tzinfo=timezone.utc), 1, 2, 0.5, 1.5, 10)])
+    monkeypatch.setattr(research, "date", Today)
+    monkeypatch.setattr(research, "_paths", lambda config: (tmp_path / "x.db", tmp_path))
+    monkeypatch.setattr(history, "load_keys", lambda d: ("k", "s"))
+    monkeypatch.setattr(history.requests, "get", get)
+    monkeypatch.setattr(history, "update_vix", stop)
+    with pytest.raises(Fetched):
+        research.cmd_oos({}, "2026-09-01", fetch=True)
+    assert asked.count("2026") == len(research.TICKERS)
 
 
 def _no_key_env(monkeypatch):
